@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+target/
+.venv/
+__pycache__/
+.next/
+coverage/
+.state/
+.reapp/
+*.tsbuildinfo

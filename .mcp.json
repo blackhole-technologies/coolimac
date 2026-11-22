@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "rea": {
+      "type": "http",
+      "url": "http://127.0.0.1:8168/mcp/inv-20261122-055641-mhu1"
+    }
+  }
+}
