@@ -45,40 +45,40 @@ Vault sections are cited as `V01`…`V09` = `synthesis/01-…` … `synthesis/09
 
 | ID | Requirement | Status | Premise verified |
 |---|---|---|---|
-| R-1 | Team → Project → Environment → Resource hierarchy | not-started | 2026-11-22 |
-| R-2 | Public ids and addressing by uuid | not-started | 2026-11-22 |
-| R-3 | Instance records: root team, localhost server, local destination | not-started | 2026-11-22 |
-| R-4 | Roles and team scoping | not-started | 2026-11-22 |
-| R-5 | Server record and its creation side effects | not-started | 2026-11-22 |
-| R-6 | Server validation over SSH | not-started | 2026-11-22 |
-| R-7 | Functional-server rule | not-started | 2026-11-22 |
-| R-8 | Private keys | not-started | 2026-11-22 |
-| R-9 | Destinations (Docker networks) | not-started | 2026-11-22 |
-| R-10 | Per-server proxy `coolify-proxy` | not-started | 2026-11-22 |
-| R-11 | Domain routing labels and automatic HTTPS | not-started | 2026-11-22 |
-| R-12 | Ownership labels and status discovery | not-started | 2026-11-22 |
-| R-13 | Application record and build packs | not-started | 2026-11-22 |
-| R-14 | Deployment admission: queue limit | not-started | 2026-11-22 |
-| R-15 | Deployment admission: duplicate skip | not-started | 2026-11-22 |
-| R-16 | Deployment concurrency and queue advance | not-started | 2026-11-22 |
-| R-17 | Superseding deployments | not-started | 2026-11-22 |
-| R-18 | Deployment status vocabulary and cancellation | not-started | 2026-11-22 |
-| R-19 | Build in a helper container | not-started | 2026-11-22 |
-| R-20 | Container naming | not-started | 2026-11-22 |
-| R-21 | Rolling update and its exceptions | not-started | 2026-11-22 |
-| R-22 | Health check gate and rollback | not-started | 2026-11-22 |
-| R-23 | Deployment log entries and live log | not-started | 2026-11-22 |
-| R-24 | Environment variables | not-started | 2026-11-22 |
-| R-25 | Standalone databases | not-started | 2026-11-22 |
-| R-26 | One-click services from templates | not-started | 2026-11-22 |
-| R-27 | REST API: health, version, auth, abilities, 404 | not-started | 2026-11-22 |
-| R-28 | REST API: resource endpoints | not-started | 2026-11-22 |
-| R-29 | Live status updates | not-started | 2026-11-22 |
-| R-30 | UI shell and design language | not-started | 2026-11-22 |
-| R-31 | Screens | not-started | 2026-11-22 |
-| R-32 | Logs, terminal and metrics views | not-started | 2026-11-22 |
-| R-33 | macOS platform and the localhost server | not-started | 2026-11-22 |
-| R-34 | Host layout compatible with Coolify | not-started | 2026-11-22 |
+| R-1 | Team → Project → Environment → Resource hierarchy | done | 2026-11-22 |
+| R-2 | Public ids and addressing by uuid | done | 2026-11-22 |
+| R-3 | Instance records: root team, localhost server, local destination | done | 2026-11-22 |
+| R-4 | Roles and team scoping | done | 2026-11-22 |
+| R-5 | Server record and its creation side effects | done | 2026-11-22 |
+| R-6 | Server validation over SSH | done | 2026-11-22 |
+| R-7 | Functional-server rule | done | 2026-11-22 |
+| R-8 | Private keys | done | 2026-11-22 |
+| R-9 | Destinations (Docker networks) | done | 2026-11-22 |
+| R-10 | Per-server proxy `coolify-proxy` | done | 2026-11-22 |
+| R-11 | Domain routing labels and automatic HTTPS | done | 2026-11-22 |
+| R-12 | Ownership labels and status discovery | done | 2026-11-22 |
+| R-13 | Application record and build packs | done | 2026-11-22 |
+| R-14 | Deployment admission: queue limit | done | 2026-11-22 |
+| R-15 | Deployment admission: duplicate skip | done | 2026-11-22 |
+| R-16 | Deployment concurrency and queue advance | done | 2026-11-22 |
+| R-17 | Superseding deployments | done | 2026-11-22 |
+| R-18 | Deployment status vocabulary and cancellation | done | 2026-11-22 |
+| R-19 | Build in a helper container | done | 2026-11-22 |
+| R-20 | Container naming | done | 2026-11-22 |
+| R-21 | Rolling update and its exceptions | done | 2026-11-22 |
+| R-22 | Health check gate and rollback | done | 2026-11-22 |
+| R-23 | Deployment log entries and live log | done | 2026-11-22 |
+| R-24 | Environment variables | done | 2026-11-22 |
+| R-25 | Standalone databases | done | 2026-11-22 |
+| R-26 | One-click services from templates | done | 2026-11-22 |
+| R-27 | REST API: health, version, auth, abilities, 404 | done | 2026-11-22 |
+| R-28 | REST API: resource endpoints | done | 2026-11-22 |
+| R-29 | Live status updates | done | 2026-11-22 |
+| R-30 | UI shell and design language | done | 2026-11-22 |
+| R-31 | Screens | done | 2026-11-22 |
+| R-32 | Logs, terminal and metrics views | done | 2026-11-22 |
+| R-33 | macOS platform and the localhost server | done | 2026-11-22 |
+| R-34 | Host layout compatible with Coolify | done | 2026-11-22 |
 
 ## Domain model (summary)
 

@@ -1,0 +1,12 @@
+# documentation: https://github.com/traefik/whoami
+# slogan: A tiny web server that prints request and host information.
+# category: development
+# tags: debug, http, test
+# logo: svgs/whoami.svg
+# port: 80
+
+services:
+  whoami:
+    image: traefik/whoami:latest
+    environment:
+      - SERVICE_URL_WHOAMI_80

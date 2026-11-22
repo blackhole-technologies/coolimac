@@ -1,0 +1,17 @@
+# documentation: https://github.com/dani-garcia/vaultwarden/wiki
+# slogan: A lightweight server compatible with Bitwarden clients.
+# category: security
+# tags: passwords, vault, bitwarden
+# logo: svgs/vaultwarden.svg
+# port: 80
+
+services:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    environment:
+      - SERVICE_URL_VAULTWARDEN_80
+      - DOMAIN=${SERVICE_URL_VAULTWARDEN}
+      - SIGNUPS_ALLOWED=${SIGNUPS_ALLOWED:-true}
+      - ADMIN_TOKEN=${SERVICE_PASSWORD_64_ADMIN}
+    volumes:
+      - vaultwarden-data:/data
