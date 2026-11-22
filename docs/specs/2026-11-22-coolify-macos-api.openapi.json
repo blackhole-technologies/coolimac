@@ -1,0 +1,1102 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "coolify-macos: the original's observed API",
+    "version": "observed 2026-11-22",
+    "description": "What the original sent and answered, as reapp read it from the HAR of a page loaded in Playwright WebKit 1.63.0 (WebKit 26.6) (https://github.com/coollabsio/coolify/tree/main/docker/lima): first-party endpoints that are not plain document or asset reads, grouped by method and path template, with statuses, content types and the JSON shape of their bodies. reapp captures the build in WebKit after it is built and holds it to this, endpoint by endpoint. It shows what was observed, not every endpoint the original has."
+  },
+  "servers": [
+    {
+      "url": "https://collector.github.com"
+    },
+    {
+      "url": "https://github.com"
+    }
+  ],
+  "paths": {
+    "/coollabsio/coolify/latest-commit/main/docker/lima": {
+      "get": {
+        "x-rea-path-template": "/coollabsio/coolify/latest-commit/main/docker/lima",
+        "x-origin": "https://github.com",
+        "responses": {
+          "200": {
+            "description": "observed (application/json)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "oid": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "date": {
+                      "type": "string"
+                    },
+                    "shortMessageHtmlLink": {
+                      "type": "string"
+                    },
+                    "bodyMessageHtml": {
+                      "type": "string"
+                    },
+                    "author": {
+                      "type": "object",
+                      "properties": {
+                        "displayName": {
+                          "type": "string"
+                        },
+                        "login": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "avatarUrl": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "avatarUrl",
+                        "displayName",
+                        "login",
+                        "path"
+                      ]
+                    },
+                    "authors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "login": {
+                            "type": "string"
+                          },
+                          "displayName": {
+                            "type": "string"
+                          },
+                          "avatarUrl": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "profileName": {
+                            "type": "string"
+                          },
+                          "isGitHub": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "avatarUrl",
+                          "displayName",
+                          "isGitHub",
+                          "login",
+                          "path",
+                          "profileName"
+                        ]
+                      }
+                    },
+                    "committerAttribution": {
+                      "type": "boolean"
+                    },
+                    "committer": {
+                      "type": "object",
+                      "properties": {
+                        "login": {
+                          "type": "string"
+                        },
+                        "displayName": {
+                          "type": "string"
+                        },
+                        "avatarUrl": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "profileName": {
+                          "type": "string"
+                        },
+                        "isGitHub": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "avatarUrl",
+                        "displayName",
+                        "isGitHub",
+                        "login",
+                        "path",
+                        "profileName"
+                      ]
+                    },
+                    "showPusherAttribution": {
+                      "type": "boolean"
+                    },
+                    "pusher": {
+                      "type": "null"
+                    },
+                    "pushedDate": {
+                      "type": "null"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "statusChecksAliveChannel": {
+                      "type": "string"
+                    },
+                    "isSpoofed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "author",
+                    "authors",
+                    "bodyMessageHtml",
+                    "committer",
+                    "committerAttribution",
+                    "date",
+                    "isSpoofed",
+                    "oid",
+                    "pushedDate",
+                    "pusher",
+                    "shortMessageHtmlLink",
+                    "showPusherAttribution",
+                    "status",
+                    "statusChecksAliveChannel",
+                    "url"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/coollabsio/coolify/refs": {
+      "get": {
+        "x-rea-path-template": "/coollabsio/coolify/refs",
+        "x-origin": "https://github.com",
+        "responses": {
+          "200": {
+            "description": "observed (application/json)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "refs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "cacheKey": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "cacheKey",
+                    "refs"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/coollabsio/coolify/tree-commit-info/main/docker/lima": {
+      "get": {
+        "x-rea-path-template": "/coollabsio/coolify/tree-commit-info/main/docker/lima",
+        "x-origin": "https://github.com",
+        "responses": {
+          "200": {
+            "description": "observed (application/json)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entries": {
+                      "type": "object",
+                      "properties": {
+                        "ubuntu-2604.yaml": {
+                          "type": "object",
+                          "properties": {
+                            "oid": {
+                              "type": "string"
+                            },
+                            "url": {
+                              "type": "string"
+                            },
+                            "date": {
+                              "type": "string"
+                            },
+                            "shortMessageHtmlLink": {
+                              "type": "object",
+                              "properties": {
+                                "value": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "value"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "date",
+                            "oid",
+                            "shortMessageHtmlLink",
+                            "url"
+                          ]
+                        },
+                        "ubuntu-2404.yaml": {
+                          "type": "object",
+                          "properties": {
+                            "oid": {
+                              "type": "string"
+                            },
+                            "url": {
+                              "type": "string"
+                            },
+                            "date": {
+                              "type": "string"
+                            },
+                            "shortMessageHtmlLink": {
+                              "type": "object",
+                              "properties": {
+                                "value": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "value"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "date",
+                            "oid",
+                            "shortMessageHtmlLink",
+                            "url"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "ubuntu-2404.yaml",
+                        "ubuntu-2604.yaml"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "entries"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/github/collect": {
+      "post": {
+        "x-rea-path-template": "/github/collect",
+        "x-origin": "https://collector.github.com",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "page_views": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "page": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "context": {
+                          "type": "object",
+                          "properties": {
+                            "user_id": {
+                              "type": "string"
+                            },
+                            "user_login": {
+                              "type": "string"
+                            },
+                            "repository_id": {
+                              "type": "string"
+                            },
+                            "repository_nwo": {
+                              "type": "string"
+                            },
+                            "repository_public": {
+                              "type": "string"
+                            },
+                            "repository_is_fork": {
+                              "type": "string"
+                            },
+                            "repository_network_root_id": {
+                              "type": "string"
+                            },
+                            "repository_network_root_nwo": {
+                              "type": "string"
+                            },
+                            "referrer": {
+                              "type": "string"
+                            },
+                            "request_id": {
+                              "type": "string"
+                            },
+                            "visitor_id": {
+                              "type": "string"
+                            },
+                            "region_edge": {
+                              "type": "string"
+                            },
+                            "region_render": {
+                              "type": "string"
+                            },
+                            "staff": {
+                              "type": "string"
+                            },
+                            "react_app": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "react_app",
+                            "referrer",
+                            "region_edge",
+                            "region_render",
+                            "repository_id",
+                            "repository_is_fork",
+                            "repository_network_root_id",
+                            "repository_network_root_nwo",
+                            "repository_nwo",
+                            "repository_public",
+                            "request_id",
+                            "staff",
+                            "user_id",
+                            "user_login",
+                            "visitor_id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "context",
+                        "page",
+                        "title"
+                      ]
+                    }
+                  },
+                  "request_context": {
+                    "type": "object",
+                    "properties": {
+                      "referrer": {
+                        "type": "string"
+                      },
+                      "user_agent": {
+                        "type": "string"
+                      },
+                      "screen_resolution": {
+                        "type": "string"
+                      },
+                      "browser_resolution": {
+                        "type": "string"
+                      },
+                      "browser_languages": {
+                        "type": "string"
+                      },
+                      "pixel_ratio": {
+                        "type": "integer"
+                      },
+                      "timestamp": {
+                        "type": "integer"
+                      },
+                      "tz_seconds": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "browser_languages",
+                      "browser_resolution",
+                      "pixel_ratio",
+                      "referrer",
+                      "screen_resolution",
+                      "timestamp",
+                      "tz_seconds",
+                      "user_agent"
+                    ]
+                  }
+                },
+                "required": [
+                  "client_id",
+                  "page_views",
+                  "request_context"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "observed (x-unknown)"
+          }
+        }
+      }
+    },
+    "/manifest.json": {
+      "get": {
+        "x-rea-path-template": "/manifest.json",
+        "x-origin": "https://github.com",
+        "responses": {
+          "200": {
+            "description": "observed (application/manifest+json)",
+            "content": {
+              "application/manifest+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "short_name": {
+                      "type": "string"
+                    },
+                    "start_url": {
+                      "type": "string"
+                    },
+                    "display": {
+                      "type": "string"
+                    },
+                    "icons": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "sizes": {
+                            "type": "string"
+                          },
+                          "src": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "sizes",
+                          "src"
+                        ]
+                      }
+                    },
+                    "prefer_related_applications": {
+                      "type": "boolean"
+                    },
+                    "related_applications": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "platform": {
+                            "type": "string"
+                          },
+                          "url": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "platform",
+                          "url"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "display",
+                    "icons",
+                    "name",
+                    "prefer_related_applications",
+                    "related_applications",
+                    "short_name",
+                    "start_url"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-reapp": {
+    "investigation": "inv-20261122-055641-mhu1",
+    "capture": "call-20261122-064314-9cjg",
+    "url": "https://github.com/coollabsio/coolify/tree/main/docker/lima",
+    "flow": [],
+    "har": "/Users/alchemy/Projects/reapp/.state/investigations/inv-20261122-055641-mhu1/captures/2026-11-22T06-43-14-169Z/capture.har",
+    "sha256": "1c73296803ee96a0defced532027a1dadb6eb8fb537c3d1058d807fe821fb40f",
+    "network": "ev_46cee713b4dbc6efccf9e3ff7480829831a859edcb5258b51e046390915e045e",
+    "apiSurface": [
+      "ev_46cee713b4dbc6efccf9e3ff7480829831a859edcb5258b51e046390915e045e"
+    ],
+    "observation": {
+      "investigationId": "inv-20261122-055641-mhu1",
+      "sha256": "1c73296803ee96a0defced532027a1dadb6eb8fb537c3d1058d807fe821fb40f",
+      "at": "2026-11-22T06:43:18.515Z",
+      "evidenceId": "ev_9332c4053111914b1312850eff539afe1dc1514982b4f60c18ee1e718305b996",
+      "operation": "webkit_capture",
+      "how": "page",
+      "by": "Playwright WebKit 1.63.0 (WebKit 26.6)",
+      "mark": "reproduced"
+    },
+    "shapes": true,
+    "notes": [],
+    "firstParty": [
+      "https://collector.github.com",
+      "https://github.com"
+    ],
+    "derivedAt": "2026-11-22T06:55:31.082Z",
+    "endpoints": [
+      {
+        "method": "GET",
+        "origin": "https://github.com",
+        "path": "/coollabsio/coolify/latest-commit/main/docker/lima",
+        "statuses": [
+          200
+        ],
+        "contentTypes": [
+          "application/json"
+        ],
+        "request": null,
+        "responses": {
+          "200": {
+            "type": "object",
+            "properties": {
+              "oid": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string"
+              },
+              "shortMessageHtmlLink": {
+                "type": "string"
+              },
+              "bodyMessageHtml": {
+                "type": "string"
+              },
+              "author": {
+                "type": "object",
+                "properties": {
+                  "displayName": {
+                    "type": "string"
+                  },
+                  "login": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "avatarUrl": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "avatarUrl",
+                  "displayName",
+                  "login",
+                  "path"
+                ]
+              },
+              "authors": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "login": {
+                      "type": "string"
+                    },
+                    "displayName": {
+                      "type": "string"
+                    },
+                    "avatarUrl": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "profileName": {
+                      "type": "string"
+                    },
+                    "isGitHub": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "avatarUrl",
+                    "displayName",
+                    "isGitHub",
+                    "login",
+                    "path",
+                    "profileName"
+                  ]
+                }
+              },
+              "committerAttribution": {
+                "type": "boolean"
+              },
+              "committer": {
+                "type": "object",
+                "properties": {
+                  "login": {
+                    "type": "string"
+                  },
+                  "displayName": {
+                    "type": "string"
+                  },
+                  "avatarUrl": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "profileName": {
+                    "type": "string"
+                  },
+                  "isGitHub": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "avatarUrl",
+                  "displayName",
+                  "isGitHub",
+                  "login",
+                  "path",
+                  "profileName"
+                ]
+              },
+              "showPusherAttribution": {
+                "type": "boolean"
+              },
+              "pusher": {
+                "type": "null"
+              },
+              "pushedDate": {
+                "type": "null"
+              },
+              "status": {
+                "type": "string"
+              },
+              "statusChecksAliveChannel": {
+                "type": "string"
+              },
+              "isSpoofed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "author",
+              "authors",
+              "bodyMessageHtml",
+              "committer",
+              "committerAttribution",
+              "date",
+              "isSpoofed",
+              "oid",
+              "pushedDate",
+              "pusher",
+              "shortMessageHtmlLink",
+              "showPusherAttribution",
+              "status",
+              "statusChecksAliveChannel",
+              "url"
+            ]
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "origin": "https://github.com",
+        "path": "/coollabsio/coolify/refs",
+        "statuses": [
+          200
+        ],
+        "contentTypes": [
+          "application/json"
+        ],
+        "request": null,
+        "responses": {
+          "200": {
+            "type": "object",
+            "properties": {
+              "refs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "cacheKey": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "cacheKey",
+              "refs"
+            ]
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "origin": "https://github.com",
+        "path": "/coollabsio/coolify/tree-commit-info/main/docker/lima",
+        "statuses": [
+          200
+        ],
+        "contentTypes": [
+          "application/json"
+        ],
+        "request": null,
+        "responses": {
+          "200": {
+            "type": "object",
+            "properties": {
+              "entries": {
+                "type": "object",
+                "properties": {
+                  "ubuntu-2604.yaml": {
+                    "type": "object",
+                    "properties": {
+                      "oid": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "date": {
+                        "type": "string"
+                      },
+                      "shortMessageHtmlLink": {
+                        "type": "object",
+                        "properties": {
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "value"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "date",
+                      "oid",
+                      "shortMessageHtmlLink",
+                      "url"
+                    ]
+                  },
+                  "ubuntu-2404.yaml": {
+                    "type": "object",
+                    "properties": {
+                      "oid": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "date": {
+                        "type": "string"
+                      },
+                      "shortMessageHtmlLink": {
+                        "type": "object",
+                        "properties": {
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "value"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "date",
+                      "oid",
+                      "shortMessageHtmlLink",
+                      "url"
+                    ]
+                  }
+                },
+                "required": [
+                  "ubuntu-2404.yaml",
+                  "ubuntu-2604.yaml"
+                ]
+              }
+            },
+            "required": [
+              "entries"
+            ]
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "origin": "https://collector.github.com",
+        "path": "/github/collect",
+        "statuses": [
+          204
+        ],
+        "contentTypes": [
+          "x-unknown"
+        ],
+        "request": {
+          "type": "object",
+          "properties": {
+            "client_id": {
+              "type": "string"
+            },
+            "page_views": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "page": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "context": {
+                    "type": "object",
+                    "properties": {
+                      "user_id": {
+                        "type": "string"
+                      },
+                      "user_login": {
+                        "type": "string"
+                      },
+                      "repository_id": {
+                        "type": "string"
+                      },
+                      "repository_nwo": {
+                        "type": "string"
+                      },
+                      "repository_public": {
+                        "type": "string"
+                      },
+                      "repository_is_fork": {
+                        "type": "string"
+                      },
+                      "repository_network_root_id": {
+                        "type": "string"
+                      },
+                      "repository_network_root_nwo": {
+                        "type": "string"
+                      },
+                      "referrer": {
+                        "type": "string"
+                      },
+                      "request_id": {
+                        "type": "string"
+                      },
+                      "visitor_id": {
+                        "type": "string"
+                      },
+                      "region_edge": {
+                        "type": "string"
+                      },
+                      "region_render": {
+                        "type": "string"
+                      },
+                      "staff": {
+                        "type": "string"
+                      },
+                      "react_app": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "react_app",
+                      "referrer",
+                      "region_edge",
+                      "region_render",
+                      "repository_id",
+                      "repository_is_fork",
+                      "repository_network_root_id",
+                      "repository_network_root_nwo",
+                      "repository_nwo",
+                      "repository_public",
+                      "request_id",
+                      "staff",
+                      "user_id",
+                      "user_login",
+                      "visitor_id"
+                    ]
+                  }
+                },
+                "required": [
+                  "context",
+                  "page",
+                  "title"
+                ]
+              }
+            },
+            "request_context": {
+              "type": "object",
+              "properties": {
+                "referrer": {
+                  "type": "string"
+                },
+                "user_agent": {
+                  "type": "string"
+                },
+                "screen_resolution": {
+                  "type": "string"
+                },
+                "browser_resolution": {
+                  "type": "string"
+                },
+                "browser_languages": {
+                  "type": "string"
+                },
+                "pixel_ratio": {
+                  "type": "integer"
+                },
+                "timestamp": {
+                  "type": "integer"
+                },
+                "tz_seconds": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "browser_languages",
+                "browser_resolution",
+                "pixel_ratio",
+                "referrer",
+                "screen_resolution",
+                "timestamp",
+                "tz_seconds",
+                "user_agent"
+              ]
+            }
+          },
+          "required": [
+            "client_id",
+            "page_views",
+            "request_context"
+          ]
+        },
+        "responses": {
+          "204": null
+        }
+      },
+      {
+        "method": "GET",
+        "origin": "https://github.com",
+        "path": "/manifest.json",
+        "statuses": [
+          200
+        ],
+        "contentTypes": [
+          "application/manifest+json"
+        ],
+        "request": null,
+        "responses": {
+          "200": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "short_name": {
+                "type": "string"
+              },
+              "start_url": {
+                "type": "string"
+              },
+              "display": {
+                "type": "string"
+              },
+              "icons": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sizes": {
+                      "type": "string"
+                    },
+                    "src": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "sizes",
+                    "src"
+                  ]
+                }
+              },
+              "prefer_related_applications": {
+                "type": "boolean"
+              },
+              "related_applications": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "platform": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "platform",
+                    "url"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "display",
+              "icons",
+              "name",
+              "prefer_related_applications",
+              "related_applications",
+              "short_name",
+              "start_url"
+            ]
+          }
+        }
+      }
+    ]
+  }
+}
