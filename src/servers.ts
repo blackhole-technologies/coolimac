@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { ctx } from './context.ts';
 import { decrypt, encrypt } from './crypto.ts';
 import { emit } from './events.ts';
+import { ensureEngine } from './machine.ts';
 import { dropConnection, isPlaceholderIp, q, run, scanHostKey, writeKnownHosts } from './shell.ts';
 import { HttpError } from './teams.ts';
 import { upsertEnv } from './envvars.ts';
@@ -179,6 +180,14 @@ export async function validateConnection(server: Server): Promise<{ uptime: bool
       return { uptime: false, error: `Host key verification failed: the server presented ${scanned.fingerprint}, which does not match the trusted key ${s.ssh_host_key_fingerprint}. Trust the new key on the server page if this change is expected.` };
     }
     writeKnownHosts(server, settingsOf(server).ssh_host_key!);
+  }
+  if (server.is_localhost && !ctx().fake) {
+    // The localhost server is the engine machine: create or start it before talking to it.
+    const engine = await ensureEngine();
+    if (!engine.ok) {
+      setReachable(server, false);
+      return { uptime: false, error: engine.lines.join(' ') };
+    }
   }
   // One `ls /` with a fresh connection and no retries.
   const res = await run(server, 'ls /', { fresh: true, timeoutMs: 30000 });

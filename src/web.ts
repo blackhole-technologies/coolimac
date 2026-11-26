@@ -16,6 +16,7 @@ import { containerMetrics, serverMetrics, managedContainers } from './status.ts'
 import { teamNotificationSettings, saveTeamNotificationSettings, testNotification } from './notifications.ts';
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
+import { doorList } from './doors.ts';
 import type { Ability, Server } from './types.ts';
 
 const sessions = new Map<string, { userId: number; created: number }>();
@@ -81,7 +82,8 @@ const terms = new Map<string, Term>();
 
 async function startTerminal(teamId: number, server: Server, container: string | null, cols?: number, rows?: number): Promise<Term> {
   const shell = 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi';
-  const cmd = container ? `docker exec -it ${q(container)} sh -c ${q(shell)}` : (server.is_localhost ? `docker run --rm -it --privileged --pid=host --name ${q(`coolify-host-shell-${Date.now()}`)} alpine:3.22 nsenter -t 1 -m -u -i -n sh` : shell);
+  // A server terminal is a shell on that server; for localhost that is the engine machine, never the Mac.
+  const cmd = container ? `docker exec -it ${q(container)} sh -c ${q(shell)}` : shell;
   const child = await spawnPty(server, cmd, cols, rows);
   const t: Term = { id: randomBytes(12).toString('hex'), teamId, child, buffer: [], listeners: new Set(), closed: false };
   child.onData((s) => { t.buffer.push(s); if (t.buffer.length > 500) t.buffer.shift(); for (const l of t.listeners) l(s); });
@@ -201,6 +203,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
     return send(res, 200, teamNotificationSettings(teamId));
   }
   if (path === '/notifications/test' && method === 'POST') { requireRole('admin'); return send(res, 200, await testNotification(teamId)); }
+  if (path === '/doors') return send(res, 200, doorList());
   if (path === '/templates') return send(res, 200, templates().map(({ compose: _c, ...t }) => t));
 
   // Containers for the terminal picker, grouped Servers / Containers.
@@ -290,7 +293,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
     if (kind === 'server') {
       const s = store.byUuid('servers', uuid!);
       if (!s || s.team_id !== teamId) throw new HttpError(404, 'Not found.');
-      return send(res, 200, { samples: serverMetrics(s.id, since), scope: s.is_localhost ? 'Docker engine on this Mac (sum of containers)' : 'server' });
+      return send(res, 200, { samples: serverMetrics(s.id, since), scope: s.is_localhost ? 'Engine machine on this Mac (sum of containers)' : 'server' });
     }
     let names: string[] = [];
     if (kind === 'application') {

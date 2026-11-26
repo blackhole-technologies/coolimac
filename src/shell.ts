@@ -1,12 +1,13 @@
 // Command execution on a managed server. Remote servers go through the system `ssh` (R-6, R-34);
-// the localhost server runs commands with /bin/sh on the Mac against its Linux Docker engine (R-33).
+// the localhost server is the engine machine (machine.ts): its commands run with that machine's own shell
+// through `container exec`. Nothing here hands a command to the Mac's shell.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { join, dirname } from 'node:path';
-import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { ctx, ensureDir } from './context.ts';
 import { decrypt } from './crypto.ts';
+import { containerBin, engineExecArgs } from './machine.ts';
 import type { Server } from './types.ts';
 
 export interface ExecResult { code: number; stdout: string; stderr: string; }
@@ -61,20 +62,9 @@ export function sshArgs(server: Server, opts: { fresh?: boolean; tty?: boolean }
   return args;
 }
 
-function localEnv(server: Server): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${process.env.PATH ?? ''}:/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin` };
-  if (server.docker_host) env.DOCKER_HOST = server.docker_host;
-  // Keep buildx state inside the app's data directory instead of ~/.docker.
-  env.BUILDX_CONFIG = ensureDir(join(ctx().dataDir, 'docker', 'buildx'));
-  return env;
-}
-
 /** Spawns `command` on the server and returns the child (streaming use: logs, terminal). */
 export function spawnOn(server: Server, command: string, opts: { tty?: boolean; fresh?: boolean } = {}): ChildProcess {
-  if (server.is_localhost) {
-    if (opts.tty) return spawn('/usr/bin/script', ['-q', '/dev/null', '/bin/sh', '-c', command], { env: localEnv(server) });
-    return spawn('/bin/sh', ['-c', command], { env: localEnv(server) });
-  }
+  if (server.is_localhost) return spawn(containerBin(), engineExecArgs(command, { tty: opts.tty }));
   return spawn('ssh', [...sshArgs(server, opts), command], { env: process.env });
 }
 
@@ -105,8 +95,8 @@ async function loadPty(): Promise<NonNullable<typeof ptyModule>> {
 /** Spawns `command` on the server inside a real pseudo-terminal (R-32 terminal). */
 export async function spawnPty(server: Server, command: string, cols = 120, rows = 32): Promise<PtyProcess> {
   const pty = await loadPty();
-  const base = { name: 'xterm-256color', cols, rows, cwd: homedir() };
-  if (server.is_localhost) return pty.spawn('/bin/sh', ['-c', command], { ...base, env: { ...localEnv(server), TERM: 'xterm-256color' } });
+  const base = { name: 'xterm-256color', cols, rows, cwd: ctx().dataDir };
+  if (server.is_localhost) return pty.spawn(containerBin(), engineExecArgs(command, { tty: true }), { ...base, env: { ...process.env, TERM: 'xterm-256color' } });
   return pty.spawn('ssh', [...sshArgs(server, { tty: true }), command], { ...base, env: { ...process.env, TERM: 'xterm-256color' } });
 }
 

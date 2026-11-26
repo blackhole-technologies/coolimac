@@ -1,10 +1,12 @@
 // Coolify for macOS: the control plane (store, queue, API, UI) in one foreground process (R-33).
-// Listens on $PORT (no port is assigned in the registry, so nothing is hard-coded; unset → an OS-chosen port).
+// Listens on $PORT. The project's assigned port is 8389 (~/.claude/skills/port-manager/registry.tsv); unset → an OS-chosen port.
 import { boot } from './src/bootstrap.ts';
 import { defaultDataDir, ctx } from './src/context.ts';
 import { createApp } from './src/web.ts';
 import { startLoops, stopLoops } from './src/status.ts';
 import { registerRootUser } from './src/teams.ts';
+import { localhostServer, validateServer } from './src/servers.ts';
+import { startDoors, stopDoors } from './src/doors.ts';
 
 const dataDir = process.env.COOLIFY_DATA ?? defaultDataDir();
 const host = process.env.HOST ?? '127.0.0.1';
@@ -19,12 +21,15 @@ app.listen(port, host, () => {
   if (process.env.COOLIFY_ROOT_EMAIL && process.env.COOLIFY_ROOT_PASSWORD && ctx().store.all('users').length === 0) {
     registerRootUser(process.env.COOLIFY_ROOT_NAME ?? 'Owner', process.env.COOLIFY_ROOT_EMAIL, process.env.COOLIFY_ROOT_PASSWORD);
   }
+  // Bring the engine machine up in the background; the UI answers meanwhile and the server page shows the result.
+  void validateServer(localhostServer()).then((v) => { console.log(`Engine: ${v.logs.replace(/\n/g, ' ')}`); startDoors(localhostServer); });
   if (process.env.COOLIFY_NO_LOOPS !== '1') startLoops();
   console.log(`Coolify for macOS listening on http://${host}:${actual}/ (data: ${dataDir})`);
 });
 
 function shutdown(): void {
   stopLoops();
+  stopDoors();
   app.close();
   try { ctx().store.close(); } catch { /* not booted */ }
   process.exit(0);

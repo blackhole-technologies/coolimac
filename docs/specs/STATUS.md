@@ -1,6 +1,6 @@
 # Coolify for macOS Specs — Status
 
-**Last updated:** 2026-11-22
+**Last updated:** 2026-11-26
 **State:** One frozen spec, written from the research vault at `/Users/alchemy/Vaults/coolify-macos`. All 34 requirements are built, and each was checked by the unit/HTTP tests (`npm test`), the end-to-end run on Docker Desktop (`scripts/e2e.ts`) or the WebKit walkthroughs (`scripts/ui-check.ts`, `scripts/first-run-check.ts`), as listed under Items. There is no scenarios file, because the original is not a program that runs on this Mac. The OpenAPI file describes github.com, not Coolify; R-28 says the build is not held to it.
 **Awaiting owner:** a port for coolify-macos in the port registry (the build's sandbox cannot write it); the five open unknowns in the vault's `synthesis/09-questions-and-unknowns.md`, which stay design choices until a live Coolify instance is observed.
 
@@ -49,5 +49,5 @@ Checks: **U** = `npm test` (35 unit/HTTP tests), **E** = `scripts/e2e.ts` on Doc
 | R-30 | UI shell and design language | spec | 2026-11-22 | done (2026-11-22; W sizes 48/224/36/30, #0a0a0a, light theme, split button) |
 | R-31 | Screens | spec | 2026-11-22 | done (2026-11-22; W every screen family renders) |
 | R-32 | Logs, terminal, metrics | spec | 2026-11-22 | done (2026-11-22; W logs stream, PTY terminal runs commands, 240px chart; HTTP: server shell resizes) |
-| R-33 | macOS platform, localhost server | spec | 2026-11-22 | done (2026-11-22; E on Docker Desktop; launcher `bin/coolify.ts` run; failed service start shown in UI) |
+| R-33 | macOS platform, localhost server | spec | 2026-11-22 | done (2026-11-22; E on Docker Desktop; launcher `bin/coolify.ts` run; failed service start shown in UI). Since 2026-11-26 the engine is an Apple `container` machine, not a Docker socket: a departure from the spec's text, recorded in `plans/2026-11-26-sealed-engine-steps.md` |
 | R-34 | Host layout compatible with Coolify | spec | 2026-11-22 | done (2026-11-22; E ssh: /data/coolify layout and compose file on the remote server) |

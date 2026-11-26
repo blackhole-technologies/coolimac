@@ -1,28 +1,16 @@
 // Opens the store and seeds the instance records (R-3, R-33).
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import { ctx, ensureDir, setContext } from './context.ts';
 import { loadMasterKey } from './crypto.ts';
 import { Store } from './store.ts';
 import { createServer, settingsOf } from './servers.ts';
 import { setJobRunner } from './queue.ts';
 import { runDeployment } from './job.ts';
+import { ENGINE_DATA_ROOT, engineUri } from './machine.ts';
 import { defaultNotificationSettings } from './notifications.ts';
 import type { NotificationSettings } from './types.ts';
 
-/** Finds the Mac's Linux Docker engine socket: Docker Desktop, OrbStack, Colima, or the default. */
-export function detectDockerHost(): string | null {
-  if (process.env.COOLIFY_DOCKER_HOST) return process.env.COOLIFY_DOCKER_HOST;
-  const candidates = [
-    join(homedir(), '.docker/run/docker.sock'),
-    join(homedir(), '.orbstack/run/docker.sock'),
-    join(homedir(), '.colima/default/docker.sock'),
-    '/var/run/docker.sock',
-  ];
-  const found = candidates.find((p) => existsSync(p));
-  return found ? `unix://${found}` : null;
-}
+const LOCAL_DESCRIPTION = 'Docker Engine in a sealed machine on this Mac';
 
 export interface BootOptions { dataDir: string; fake?: boolean; ownerEmail?: string; ownerName?: string; }
 
@@ -51,14 +39,19 @@ function seed(opts: BootOptions): void {
     const root = store.all('teams').find((t) => t.is_root)!;
     // The first user registers through the UI (or COOLIFY_ROOT_EMAIL/COOLIFY_ROOT_PASSWORD) and becomes the root team's owner.
     if (!store.all('servers').some((s) => s.is_localhost)) {
-      const dockerHost = detectDockerHost();
       createServer(root.id, {
-        id: 0, name: 'localhost', description: "This Mac's Linux Docker engine", ip: 'host.docker.internal', port: 22, user: 'root',
-        is_localhost: true, docker_host: dockerHost, data_root: join(opts.dataDir, 'localhost', 'data', 'coolify'),
+        id: 0, name: 'localhost', description: LOCAL_DESCRIPTION, ip: 'host.docker.internal', port: 22, user: 'root',
+        is_localhost: true, docker_host: engineUri(), data_root: ENGINE_DATA_ROOT,
       });
     }
   });
   const local = store.all('servers').find((s) => s.is_localhost)!;
-  ensureDir(local.data_root);
+  // An instance made before the engine machine pointed at a Docker socket on the Mac and kept its files in the
+  // data directory. The engine is now the machine; what ran on the old engine is not carried over.
+  if (local.docker_host !== engineUri() || local.data_root !== ENGINE_DATA_ROOT) {
+    store.update('servers', local.id, { docker_host: engineUri(), data_root: ENGINE_DATA_ROOT, description: LOCAL_DESCRIPTION });
+    const st = settingsOf(local);
+    store.update('server_settings', st.id, { is_reachable: false, is_usable: false });
+  }
   void settingsOf(local);
 }

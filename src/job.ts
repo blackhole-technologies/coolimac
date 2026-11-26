@@ -11,6 +11,7 @@ import { q, run, spawnOn, writeRemoteFile, type ExecResult } from './shell.ts';
 import { connectProxy } from './proxy.ts';
 import { notify } from './notifications.ts';
 import { emit } from './events.ts';
+import { syncDoors } from './doors.ts';
 import type { Application, Deployment, Server } from './types.ts';
 
 export const HELPER_IMAGE = 'coolify-macos-helper:3';
@@ -723,6 +724,8 @@ export class DeploymentJob {
   // ---------- after success (JOB post_deployment)
 
   async postDeployment(): Promise<void> {
+    // A port the app maps answers on the Mac's loopback by the time the deployment reads finished.
+    await syncDoors(this.server).catch(() => undefined);
     const cur = ctx().store.get('deployments', this.d.id)!;
     setStatus(cur, 'finished'); // status first; nothing below can fail the deployment
     ctx().store.update('applications', this.app.id, { git_full_url: this.app.git_repository });

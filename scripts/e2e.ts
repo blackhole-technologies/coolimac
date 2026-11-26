@@ -1,4 +1,4 @@
-// End-to-end run against a live instance and the Mac's Docker engine:
+// End-to-end run against a live instance and its engine machine (set COOLIFY_ENGINE_NAME as the server has it):
 //   node scripts/e2e.ts http://127.0.0.1:<port> owner@example.com password123 [step...]
 // Steps: setup, deploy, unhealthy, ports, proxy, database, service, git, railpack, ssh, cleanup (default: all but cleanup).
 const [base = '', email = '', password = '', ...steps] = process.argv.slice(2);
@@ -39,9 +39,14 @@ function printLog(d: any): void {
   for (const l of d.logs as Array<{ output: string; type: string }>) if (l.output) console.log(`   ${l.type === 'stderr' ? '!' : ' '} ${l.output}`);
 }
 
+// `docker …` commands run inside the engine machine (src/machine.ts); anything else (curl) runs on the Mac.
 async function sh(cmd: string): Promise<string> {
-  const { execSync } = await import('node:child_process');
-  try { return execSync(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e: any) { return String(e.stdout ?? '') + String(e.stderr ?? ''); }
+  const { execSync, execFileSync } = await import('node:child_process');
+  const { containerBin, engineExecArgs } = await import('../src/machine.ts');
+  try {
+    if (cmd.startsWith('docker ')) return execFileSync(containerBin(), engineExecArgs(cmd).filter((a) => a !== '-i'), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return execSync(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e: any) { return String(e.stdout ?? '') + String(e.stderr ?? ''); }
 }
 
 async function main(): Promise<void> {

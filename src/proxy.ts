@@ -1,4 +1,5 @@
 // Per-server reverse proxy `coolify-proxy` (R-10).
+import { syncDoors } from './doors.ts';
 import { ctx } from './context.ts';
 import { emit } from './events.ts';
 import { q, run, writeRemoteFile } from './shell.ts';
@@ -93,6 +94,7 @@ export async function startProxy(server: Server): Promise<{ ok: boolean; output:
   const fresh = ctx().store.get('servers', server.id)!;
   ctx().store.update('servers', server.id, { proxy: { ...fresh.proxy, force_stop: false } });
   setProxyStatus(server, res.code === 0 ? 'running' : 'exited');
+  await syncDoors(server).catch(() => undefined);
   return { ok: res.code === 0, output: (res.stdout + res.stderr).trim() };
 }
 

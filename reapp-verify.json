@@ -1,1 +1,1 @@
-{"command": ["node", "server.ts"]}
+{"command": ["node", "server.ts"], "url": "http://127.0.0.1:8389/"}

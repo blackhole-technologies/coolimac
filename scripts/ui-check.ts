@@ -42,6 +42,11 @@ await page.goto(`${base}/servers`);
 await page.click('tr.link');
 await page.waitForSelector('[data-validate]');
 check((await page.textContent('.content'))!.includes('Docker Engine'), 'server page shows validation (R-31)');
+{
+  const text = (await page.textContent('.content'))!;
+  check(text.includes('sealed machine') && text.includes('Ports on this Mac'), 'localhost server page says the engine is a sealed machine and lists the ports on this Mac (sealed-engine steps A, B)');
+  check(/127\.0\.0\.1:80\s*open/.test(text), 'the proxy port shows as open at 127.0.0.1:80 (step B)');
+}
 await page.screenshot({ path: `${out}03-server.png` });
 await page.click('.sidebar a[href$="/metrics"]');
 await page.waitForSelector('[data-metrics] svg.chart', { timeout: 75000 }).catch(() => undefined);
