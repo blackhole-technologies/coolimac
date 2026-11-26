@@ -9,7 +9,8 @@
 | B | Apps and the proxy answer on the Mac's loopback (`127.0.0.1:<port>`), not only at the machine's address | done | 2026-11-26 |
 | C | A member cannot open another container's terminal; registration closed when not on loopback | done | 2026-11-26 |
 | D | Network sealing: internal network plus a relay; proved by tests from inside the machine | done, with the gap named below | 2026-11-26 |
-| E | "Try a repo": paste a GitHub address, pack chosen by rule, deploy, remove when done | not started | |
+| E | "Try a repo": paste a GitHub address, pack chosen by rule, deploy, remove when done | done | 2026-11-26 |
+| D2 | Close step D's gap: a machine with no network at all, reached only through sockets (found possible on 2026-11-26; see below) | not started; owner to decide | |
 | F | For GitTube's web stage only: a machine per run, lifetimes, the catalog and licence check in front | not started; GitTube's own work | |
 
 ## Step A — what was built
@@ -117,6 +118,51 @@ Apple's `container` tool has no way to stop a machine reaching the Mac at the ga
 - The relay passes any public address. It is not a list of allowed sites.
 - DNS questions are answered from the Mac's own lookups, so the names a program asks for do leave the Mac as lookups.
 - No IPv6.
+
+## Step E — what was built
+
+- A "Try a repo" page (`/try`, in the sidebar) and `src/tryrepo.ts`. A public GitHub address is pasted (`owner/name`, a github.com address, or one pointing at a branch and folder).
+- The app asks GitHub's interface for the default branch, the licence and the names of the files at the top of the repository. The repository is not cloned on the Mac; the clone and build happen in the machine.
+- The way to run it is chosen by rule, in this order: its own Dockerfile; a compose file; a plain web page (`index.html` with no `package.json`); a project file such as `package.json`, `go.mod` or `pyproject.toml`, built by Railpack; otherwise "Cannot run here" with the reason.
+- After the build the app finds the port the container really listens on and starts it again once on that port if the first guess was wrong. A single web container is opened through the proxy at `<name>-<id>.127.0.0.1.sslip.io`; a compose app is opened at the ports its file publishes.
+- **A port already taken on this Mac** (found with port 8000) now gets a door on a free port instead of failing; the "Ports on this Mac" card says so (`src/doors.ts`).
+- States shown: Building, Running, Ran and stopped, Failed (with the last line the app printed when it cannot stay up), Cannot run here.
+- Remove stops it and deletes its containers, images and files from the machine.
+- Trials live in a project named "Tried repos" and are ordinary applications, so the deployment log, output and terminal pages work for them.
+
+## Step E — checks run on 2026-11-26
+
+Six public repositories, on a fresh sealed machine, through the page's own endpoints:
+
+| Repository | Chosen | Result |
+|---|---|---|
+| `github/gitignore` | nothing | Cannot run here, with the reason, in 1 s |
+| `mdn/beginner-html-site-styled` | plain web page | Running in 19 s; page opened, 200 |
+| `traefik/whoami` | its Dockerfile | Running in 39 s; opened, 200 |
+| `heroku/node-js-getting-started` | Railpack | Running in 146 s; opened, 200 |
+| `docker/awesome-compose` `/flask` | its compose file | Running; its port 8000 was taken on this Mac, so it opened on a free port, 200 |
+| `coollabsio/coolify-examples` `/go/gin` | its Dockerfile | Failed, correctly: the repository's own Dockerfile makes an image that cannot start ("exec /server: no such file or directory"), and the page says so |
+
+| Check | Result |
+|---|---|
+| `tsc --noEmit`; `npm test` | 0 errors; 53 of 53 (5 new) |
+| Remove on all six | No app container, image or folder left in the machine; doors closed |
+| `scripts/ui-check.ts` in WebKit | 39 pass, with two new checks on the Try page |
+
+Three faults were found and fixed on the way: a trial stayed on "Building" for ever (a deployment looked up by the wrong identifier); a crashing app was described as a command-line tool; images built by a compose file were left behind on Remove.
+
+Not run: a private repository; a repository whose build takes longer than a few minutes; a real command-line tool; two trials building at once; GitHub's limit on unauthenticated questions (60 an hour), which is coded as a plain message and not exercised.
+
+## Step E — limits
+
+- When a repository's own Dockerfile fails, Railpack is not tried as a second way.
+- A compose file that needs settings (an `.env` file, secrets) will fail or half-work; nothing asks for them yet.
+- The first build of each kind is slow because the machine downloads base images through the relay.
+- The licence is shown as GitHub reports it. Nothing is refused on licence grounds; that is GitTube's stage 1 work.
+
+## Step D2 — a way to close step D's gap (not built)
+
+Asked by the owner: is Apple's `container` the only way? Tested on 2026-11-26: `container run --network none` gives a machine with only a loopback interface, and `--publish-socket` lets the Mac reach a socket inside it (the Docker Engine answered through one). A machine with no network cannot reach the Mac at all, which closes the gap of step D without administrator rights. The cost: the relay and the doors would have to travel over sockets the Mac opens into the machine, which needs a small agent program inside the machine and an engine image built with it. Other ways read about that day and not tested: Lima (2.3 adds a setting that stops the guest reaching the host's loopback, but a service on all addresses stays reachable, the same gap); a VM run directly with a user-mode network stack such as gvisor-tap-vsock, which Podman uses (every packet would pass through a program on the Mac, so the same closure, with more to build and run).
 
 ## Departure from the frozen spec
 

@@ -37,6 +37,16 @@ for (const [path, name] of [['/projects', 'projects'], ['/servers', 'servers'], 
   await page.screenshot({ path: `${out}02-${name}.png` });
 }
 
+// Try a repo (sealed-engine plan, step E)
+await page.goto(`${base}/try`);
+await page.waitForSelector('#try input[name=url]');
+{
+  const text = (await page.textContent('.content'))!;
+  check(text.includes('Paste the address of a public GitHub repository') && text.includes('Tried repos'), 'the Try a repo page has the address box and the list (step E)');
+  check(/Running|Failed|Cannot run here|Nothing is being tried/.test(text), 'each tried repo shows its state, or the list says it is empty (step E)');
+  await page.screenshot({ path: `${out}02-try.png` });
+}
+
 // Server page and validation
 await page.goto(`${base}/servers`);
 await page.click('tr.link');

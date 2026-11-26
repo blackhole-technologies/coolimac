@@ -17,6 +17,7 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
+import { removeTrial, startTrial, trialsOf } from './tryrepo.ts';
 import { engineSealed } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
 import { wideListeners } from './exposure.ts';
@@ -208,6 +209,10 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
     return send(res, 200, teamNotificationSettings(teamId));
   }
   if (path === '/notifications/test' && method === 'POST') { requireRole('admin'); return send(res, 200, await testNotification(teamId)); }
+  if (path === '/trials' && method === 'GET') return send(res, 200, trialsOf(teamId));
+  if (path === '/trials' && method === 'POST') { requireRole('admin'); return send(res, 201, await startTrial(teamId, String(body.url ?? ''))); }
+  const trialMatch = /^\/trials\/([\w-]+)$/.exec(path);
+  if (trialMatch && method === 'DELETE') { requireRole('admin'); await removeTrial(teamId, trialMatch[1]!); return send(res, 200, { ok: true }); }
   if (path === '/doors') return send(res, 200, doorList());
   if (path === '/seal') return send(res, 200, { sealed: engineSealed(), relay: relayPorts(), ...relayLog(), exposed: await wideListeners() });
   if (path === '/templates') return send(res, 200, templates().map(({ compose: _c, ...t }) => t));

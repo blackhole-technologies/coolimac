@@ -34,6 +34,7 @@ const MAIN: MenuItem[] = [
   { label: 'Search', href: '#search', icon: 'search' },
   { label: 'Dashboard', href: '/', icon: 'dashboard' },
   { label: 'Projects', href: '/projects', icon: 'projects', group: 'Resources' },
+  { label: 'Try a repo', href: '/try', icon: 'deploy', group: 'Resources' },
   { label: 'Servers', href: '/servers', icon: 'servers', group: 'Resources' },
   { label: 'Deployments', href: '/deployments', icon: 'deploy', group: 'Resources' },
   { label: 'Terminal', href: '/terminal', icon: 'terminal', group: 'Resources' },
@@ -149,6 +150,22 @@ async function projectsPage(): Promise<void> {
     if (ok) go(`/project/${uuid}`);
     return ok;
   }, 'Continue'));
+}
+
+// Try a repo (sealed-engine plan, step E): paste a GitHub address, see it run in the engine machine, remove it when done.
+async function tryPage(): Promise<void> {
+  const trials: any[] = await ui('GET', '/trials');
+  const STATE: Record<string, string> = { building: 'Building', running: 'Running', exited: 'Ran and stopped', failed: 'Failed', cannot: 'Cannot run here' };
+  const rows = trials.map((t) => `<tr><td><div><a href="https://github.com/${esc(t.repo)}" target="_blank" rel="noreferrer">${esc(t.repo)}</a>${t.directory !== '/' ? ` <span class="dim mono">${esc(t.directory)}</span>` : ''}</div><div class="dim">${esc(t.why ?? '')}${t.licence ? ` Licence: ${esc(t.licence)}.` : ' No licence was found.'}</div></td>
+    <td><div>${esc(STATE[t.state] ?? t.state)}</div>${t.note ? `<div class="dim" style="max-width:420px;white-space:normal">${esc(t.note)}</div>` : ''}</td>
+    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.application_path ? `<a class="btn small" href="${esc(t.application_path)}/deployment">Log</a> <a class="btn small" href="${esc(t.application_path)}/logs">Output</a>` : ''} <button class="btn small danger" data-remove="${esc(t.uuid)}">Remove</button></td></tr>`);
+  shell({ title: 'Try a repo', content:
+    card('Try a repo', `<form id="try" class="stack"><p class="dim" style="margin:0">Paste the address of a public GitHub repository. It is built and run inside the sealed machine, not on this Mac. Respecting its licence is up to you.</p><div class="row" style="gap:8px"><input name="url" placeholder="https://github.com/owner/name" style="flex:1" autocomplete="off" required><button class="btn primary">Try it</button></div></form>`)
+    + card('Tried repos', table(['Repository', 'State', ''], rows, 'Nothing is being tried.')) });
+  const f = $('#try') as HTMLFormElement;
+  f.addEventListener('submit', (e) => { e.preventDefault(); void act(() => ui('POST', '/trials', formData(f))).then(() => render()); });
+  for (const b of app.querySelectorAll<HTMLElement>('[data-remove]')) b.addEventListener('click', () => confirmModal('Remove', 'Stop it and remove its containers, image and files from the machine?', 'Remove', async () => { await ui('DELETE', `/trials/${b.dataset.remove}`); void render(); }));
+  if (trials.some((t) => t.state === 'building')) { const timer = setTimeout(() => { if (location.pathname === '/try' && !(document.activeElement instanceof HTMLInputElement && document.activeElement.value)) void render(true); }, 4000); cleanup.push(() => clearTimeout(timer)); }
 }
 
 async function projectPage(uuid: string): Promise<void> {
@@ -496,11 +513,11 @@ async function serverPage(uuid: string, section: string): Promise<void> {
   const base = `/server/${uuid}`;
   let content = '';
   const st = s.settings;
-  const doors: Array<{ port: number; state: string; error: string | null }> = s.is_localhost && section === 'general' ? await ui('GET', '/doors').catch(() => []) : [];
+  const doors: Array<{ port: number; local: number; state: string; error: string | null }> = s.is_localhost && section === 'general' ? await ui('GET', '/doors').catch(() => []) : [];
   const seal = s.is_localhost && section === 'general' ? await ui('GET', '/seal').catch(() => null) : null;
   if (section === 'general') {
     content = (s.is_localhost ? `<div class="notice" style="margin-bottom:16px">This is a Docker Engine inside its own sealed machine on this Mac (${esc(s.docker_host ?? 'not found')}). No folder of the Mac is attached to it; its files live inside the machine in <span class="mono">${esc(s.data_root)}</span>. A port an app or the proxy publishes also answers on this Mac at 127.0.0.1, and only there.</div>` : '')
-      + (s.is_localhost ? card('Ports on this Mac', table(['Address', 'State'], doors.map((d) => `<tr><td class="mono">127.0.0.1:${d.port}</td><td>${d.state === 'open' ? 'open' : esc(d.error ?? 'failed')}</td></tr>`), 'No app or proxy publishes a port yet.')) : '')
+      + (s.is_localhost ? card('Ports on this Mac', table(['Address', 'State'], doors.map((d) => `<tr><td class="mono">127.0.0.1:${d.local}</td><td>${d.state === 'open' ? (d.local === d.port ? 'open' : `open (port ${d.port} in the machine; ${d.port} is taken on this Mac)`) : esc(d.error ?? 'failed')}</td></tr>`), 'No app or proxy publishes a port yet.')) : '')
       + (seal ? card('Network seal', (seal.sealed
         ? `<p style="margin:0 0 10px">The machine has no route to the internet or your local network. Its one way out is a relay on this Mac that passes HTTPS and HTTP to public internet addresses only${seal.relay ? '' : ' (the relay is not running yet)'}. Passed: ${Number(seal.passed)}. Refused: ${Number(seal.refused)}.</p>`
         : '<p style="margin:0 0 10px">The seal is off (COOLIFY_ENGINE_NETWORK=open): the machine reaches the internet and your local network directly.</p>')
@@ -649,6 +666,7 @@ async function render(soft = false): Promise<void> {
     const seg = path.split('/').filter(Boolean);
     if (path === '/') return await dashboard();
     if (path === '/projects') return await projectsPage();
+    if (path === '/try') return await tryPage();
     if (seg[0] === 'project' && seg.length === 2) return await projectPage(seg[1]!);
     if (seg[0] === 'project' && seg[2] === 'environment' && seg.length === 4) return await environmentPage(seg[1]!, seg[3]!);
     if (seg[0] === 'project' && seg[4] === 'new') return await newResourcePage(seg[1]!, seg[3]!);

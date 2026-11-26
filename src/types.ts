@@ -349,6 +349,22 @@ export interface NotificationSettings {
   backup_failure: boolean;
 }
 
+/** A repository being tried (sealed-engine plan, step E). */
+export interface Trial extends Row {
+  team_id: number;
+  repo: string;
+  branch: string;
+  directory: string;
+  licence: string | null;
+  description: string | null;
+  application_id: number | null;
+  pack: BuildPack | null;
+  why: string | null;
+  state: 'building' | 'running' | 'exited' | 'failed' | 'cannot';
+  note: string | null;
+  urls: string[];
+}
+
 export interface Kinds {
   teams: Team;
   users: User;
@@ -366,6 +382,7 @@ export interface Kinds {
   environment_variables: EnvironmentVariable;
   deployments: Deployment;
   instance_settings: InstanceSettings;
+  trials: Trial;
 }
 
 export type Kind = keyof Kinds;

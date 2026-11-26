@@ -12,7 +12,8 @@ import { engineState } from './machine.ts';
 import { run } from './shell.ts';
 import type { Server } from './types.ts';
 
-export interface DoorInfo { port: number; state: 'open' | 'failed'; error: string | null; }
+/** `port` is the port published in the machine; `local` is where it answers on this Mac (another port when that one is taken here). */
+export interface DoorInfo { port: number; local: number; state: 'open' | 'failed'; error: string | null; }
 interface Door extends DoorInfo { listener: NetServer; sockets: Set<Socket>; }
 
 const doors = new Map<number, Door>();
@@ -46,16 +47,25 @@ function open(port: number): Promise<void> {
       client.on('close', end); upstream.on('close', end);
       client.pipe(upstream); upstream.pipe(client);
     });
-    const door: Door = { port, state: 'open', error: null, listener, sockets };
+    const door: Door = { port, local: port, state: 'open', error: null, listener, sockets };
     doors.set(port, door);
-    listener.once('error', (e: NodeJS.ErrnoException) => {
+    const fail = (e: NodeJS.ErrnoException): void => {
       door.state = 'failed';
       door.error = e.code === 'EADDRINUSE' ? `Port ${port} is already in use on this Mac.` : e.message;
       resolve();
+    };
+    listener.once('error', (e: NodeJS.ErrnoException) => {
+      // Something on this Mac already has the port (a common one like 8000 or 3000): answer on a free port instead.
+      if (e.code !== 'EADDRINUSE' || port < 1024) { fail(e); return; }
+      listener.once('error', fail);
+      listener.listen(0, '127.0.0.1', () => { door.local = (listener.address() as { port: number }).port; resolve(); });
     });
     listener.listen(port, port < 1024 ? '0.0.0.0' : '127.0.0.1', () => resolve());
   });
 }
+
+/** Opens one door directly (tests). */
+export function openDoorForTest(port: number): Promise<void> { return open(port); }
 
 function close(door: Door): void {
   doors.delete(door.port);
@@ -82,7 +92,7 @@ async function reconcile(server: Server): Promise<void> {
 }
 
 export function doorList(): DoorInfo[] {
-  return [...doors.values()].map(({ port, state, error }) => ({ port, state, error })).sort((a, b) => a.port - b.port);
+  return [...doors.values()].map(({ port, local, state, error }) => ({ port, local, state, error })).sort((a, b) => a.port - b.port);
 }
 
 export function startDoors(local: () => Server): void {
