@@ -46,6 +46,7 @@ check((await page.textContent('.content'))!.includes('Docker Engine'), 'server p
   const text = (await page.textContent('.content'))!;
   check(text.includes('sealed machine') && text.includes('Ports on this Mac'), 'localhost server page says the engine is a sealed machine and lists the ports on this Mac (sealed-engine steps A, B)');
   check(/127\.0\.0\.1:80\s*open/.test(text), 'the proxy port shows as open at 127.0.0.1:80 (step B)');
+  check(text.includes('Network seal') && text.includes('no route to the internet or your local network') && text.includes('listen on every address'), 'the server page shows the network seal and what this Mac exposes (step D)');
 }
 await page.screenshot({ path: `${out}03-server.png` });
 await page.click('.sidebar a[href$="/metrics"]');

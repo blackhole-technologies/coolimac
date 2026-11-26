@@ -17,6 +17,9 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
+import { engineSealed } from './machine.ts';
+import { relayLog, relayPorts } from './relay.ts';
+import { wideListeners } from './exposure.ts';
 import { isLocalVisitor, mayOpenTerminal } from './terminals.ts';
 import type { Ability, Server } from './types.ts';
 
@@ -206,6 +209,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   }
   if (path === '/notifications/test' && method === 'POST') { requireRole('admin'); return send(res, 200, await testNotification(teamId)); }
   if (path === '/doors') return send(res, 200, doorList());
+  if (path === '/seal') return send(res, 200, { sealed: engineSealed(), relay: relayPorts(), ...relayLog(), exposed: await wideListeners() });
   if (path === '/templates') return send(res, 200, templates().map(({ compose: _c, ...t }) => t));
 
   // Containers for the terminal picker, grouped Servers / Containers.

@@ -8,7 +8,7 @@
 | A | The engine is a Docker Engine in its own Apple `container` machine, made and started by the app. Docker Desktop is not looked for or used | done | 2026-11-26 |
 | B | Apps and the proxy answer on the Mac's loopback (`127.0.0.1:<port>`), not only at the machine's address | done | 2026-11-26 |
 | C | A member cannot open another container's terminal; registration closed when not on loopback | done | 2026-11-26 |
-| D | Network sealing: internal network plus a relay; proved by tests from inside the machine | not started | |
+| D | Network sealing: internal network plus a relay; proved by tests from inside the machine | done, with the gap named below | 2026-11-26 |
 | E | "Try a repo": paste a GitHub address, pack chosen by rule, deploy, remove when done | not started | |
 | F | For GitTube's web stage only: a machine per run, lifetimes, the catalog and licence check in front | not started; GitTube's own work | |
 
@@ -78,13 +78,52 @@ Not run: the launcher against the owner's real data folder; the SSH step of `e2e
 
 Not run: the "Coolify is not set up yet" page seen in a browser (its data was checked, the page was not viewed); two teams on one server.
 
+## Step D — what was built
+
+What was found first, by test: on the tool's default network the machine reaches the internet and also the home network (it pinged the router). On an `--internal` network it reaches neither, but still reaches this Mac at the network's gateway address.
+
+- **Internal network.** The machine is made on its own `--internal` network (`<engine>-net`). A machine made earlier on the default network is replaced on the new one; its images and files are in its two volumes and are picked up. `COOLIFY_ENGINE_NETWORK=open` turns the seal off.
+- **The relay** (`src/relay.ts`), in the app's own process, listening on the internal network's gateway address on ports the system chooses. It reads where a connection wants to go from the TLS server name or the HTTP Host header, resolves the name itself, and passes the connection only when every address the name has is a public internet address. It also answers the machine's DNS questions through the Mac's ordinary name lookup, giving out public IPv4 addresses only.
+- **Rules in the machine** (`sealScript` in `src/machine.ts`): outbound 443, 80 and DNS are pointed at the relay; everything else towards the Mac or a private range is refused. Containers go through two small forwarders (`socat`, installed in the machine when it is sealed) because relay traffic sent straight on to a container crawled. The rules are put back after the machine or the app restarts, and within a minute if the machine is restarted by hand.
+- **What the rules are and are not.** They only point traffic at the relay. Removing them takes the internet away and opens no other route out. They are not what keeps the machine off the internet and the home network: the internal network is.
+- **The report** (`src/exposure.ts`, the "Network seal" card on the server page): what the relay passed and refused, and every service on this Mac that listens on every address, because those are what a program that took over the machine could still reach.
+- `scripts/seal-check.ts`: the sealing tests, run from inside the machine. `test/seal.test.ts`: the address policy, reading a TLS hello and an HTTP head, the DNS answers, the rules, the report.
+
+## Step D — checks run on 2026-11-26
+
+| Check | Result |
+|---|---|
+| `tsc --noEmit`; `npm test` | 0 errors; 48 of 48 |
+| `scripts/e2e.ts … setup deploy unhealthy ports proxy database service git railpack`, fresh sealed machine | 36 of 36: every image pull, git clone, package download and the Railpack build went through the relay |
+| `scripts/seal-check.ts`, from an app container and from the machine itself | 19 of 19. Public HTTPS and HTTP get out. Refused or unreachable: a public name that points at 127.0.0.1; this app's port on the Mac; a Mac service that listens on every address; the home network's router; ping; port 853 |
+| The rules removed inside the machine | No internet by name or by address; home network still unreachable; this app's port still unreachable. **A Mac service that listens on every address became reachable** (ControlCenter, port 5000). Validating the server put the rules back |
+| The machine stopped and started by hand while the app ran | Rules back and internet working after 41 s; apps answering through the proxy |
+| The app restarted (relay on new ports) | Sealing checks pass again; apps kept running |
+| `COOLIFY_ENGINE_NETWORK=open`, then sealed again | Machine replaced each time, its 11 images kept; open: ping to the internet works; sealed: blocked |
+| `scripts/ui-check.ts` in WebKit | All pass, with a new check on the "Network seal" card |
+| A 70 MB download from a container | 11 s sealed (the Mac itself: 17 s). Before the forwarders: 116 s and dropped connections |
+
+Two faults were found and fixed on the way: Docker's default packet size (1500) is larger than the machine's link carries (1280), so the engine now starts with the link's size; and the first DNS forwarder sent questions to one fixed resolver, which stopped answering when this Mac listed an IPv6 resolver first.
+
+## The gap that remains after step D
+
+Apple's `container` tool has no way to stop a machine reaching the Mac at the gateway address (apple/container issue 1320, open; read 2026-11-26). So a program that gets root in the machine, which any build can through the engine's socket, can remove the refusing rule and reach **any service on this Mac that listens on every address**. On this Mac today that list includes Ollama (11434), ports published by Docker Desktop (5440, 6390) and ControlCenter (5000, 7000). Services bound to 127.0.0.1 only, including this app, are not reachable. Closing this needs either root on the Mac for a host firewall, or a change in Apple's tool. Until then the server page lists the services so the owner can see them.
+
+## What sealed means for apps (limits)
+
+- Only HTTPS on 443 and HTTP on 80 leave the machine. Git over SSH (an app with a deploy key), databases on other hosts, mail, other ports, ping and UDP (so HTTP/3) do not work.
+- A TLS connection with no server name is refused.
+- The machine has internet only while the app is running, because the relay is part of it. Apps keep running when the app is closed (R-34) but cannot call out until it is opened again.
+- The relay passes any public address. It is not a list of allowed sites.
+- DNS questions are answered from the Mac's own lookups, so the names a program asks for do leave the Mac as lookups.
+- No IPv6.
+
 ## Departure from the frozen spec
 
 R-33 says the localhost server is "the local Docker socket of Docker Desktop or OrbStack, or a Lima VM". After step A it is a Docker Engine in an Apple `container` machine and no Docker socket on the Mac is used. The spec text is unchanged; this is the owner's direction of 2026-11-26.
 
-## Known gaps after steps A and B
+## Known gaps after steps A to D (besides the two sections above)
 
 - Ports 80 and 443 show as open on all of the Mac's addresses to a port scan, although only loopback callers are served. HTTPS with Let's Encrypt cannot work while they serve loopback only.
 - UDP ports (HTTP/3 on 443) are not forwarded.
 - Database backups are written inside the machine (`/data/coolify/backups`), not to a folder on the Mac.
-- The machine can still reach the internet and any Mac service that listens on all addresses (step D).
