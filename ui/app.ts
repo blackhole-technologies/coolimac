@@ -630,6 +630,10 @@ async function render(soft = false): Promise<void> {
   try {
     if (!me) {
       const state = await ui('GET', '/state');
+      if (state.needs_registration && state.registration_open === false) {
+        app.innerHTML = '<div class="auth"><div class="card"><div class="head"><h2>Coolify is not set up yet</h2></div><div class="well stack"><p style="margin:0">The first account can only be created from a browser on the Mac that runs Coolify.</p></div></div></div>';
+        return;
+      }
       if (state.needs_registration) return authPage(true);
       if (!state.user) return authPage(false);
       me = await ui('GET', '/me');

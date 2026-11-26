@@ -7,7 +7,7 @@
 |---|---|---|---|
 | A | The engine is a Docker Engine in its own Apple `container` machine, made and started by the app. Docker Desktop is not looked for or used | done | 2026-11-26 |
 | B | Apps and the proxy answer on the Mac's loopback (`127.0.0.1:<port>`), not only at the machine's address | done | 2026-11-26 |
-| C | A member cannot open another container's terminal; registration closed when not on loopback | not started | |
+| C | A member cannot open another container's terminal; registration closed when not on loopback | done | 2026-11-26 |
 | D | Network sealing: internal network plus a relay; proved by tests from inside the machine | not started | |
 | E | "Try a repo": paste a GitHub address, pack chosen by rule, deploy, remove when done | not started | |
 | F | For GitTube's web stage only: a machine per run, lifetimes, the catalog and licence check in front | not started; GitTube's own work | |
@@ -56,6 +56,27 @@ Not run: the launcher against the owner's real data folder (it would switch that
 | Server and machine stopped, started again through `node bin/coolify.ts --no-open` | Doors reopened; `hello.127.0.0.1.sslip.io` answered through the proxy |
 
 Not run: the launcher against the owner's real data folder; the SSH step of `e2e.ts`; a port clash on the Mac (the failed state is coded, not exercised); UDP, which is not forwarded.
+
+## Step C — what was built
+
+- `src/terminals.ts` (new), two rules:
+  - **Terminals.** A container is opened by name only after it is found among the server's running managed containers. A member may open a container of an application, database or service of their own team. The proxy (which holds the Docker socket) and any managed container without a resource are for admins and owners. A container that is not managed is for nobody. The terminal picker lists by the same rule.
+  - **First account.** The first account owns the instance, so it can be created only by a direct loopback connection with no forwarding header. From anywhere else the request is refused (403) and the page says so. Other setups use `COOLIFY_ROOT_EMAIL` and `COOLIFY_ROOT_PASSWORD`.
+- `src/web.ts` applies both; `/ui/state` reports `registration_open`; `ui/app.ts` shows "Coolify is not set up yet" in place of the form.
+
+## Step C — checks run on 2026-11-26
+
+| Check | Result |
+|---|---|
+| `tsc --noEmit`; `npm test` | 0 errors; 41 of 41 (4 new in `test/terminals.test.ts`) |
+| Fresh instance listening on all addresses, called at the Mac's LAN address | `registration_open: false`; creating the first account refused, 403 |
+| The same instance at 127.0.0.1 with an `X-Forwarded-For` header | Refused, 403 |
+| The same instance at 127.0.0.1 | First account created, 201 |
+| Owner, live engine with an app, the proxy and an unmanaged container | Picker offers the app and the proxy, not the unmanaged one; the unmanaged one by name 404; the proxy opens |
+| A member of the owner's team | Picker offers the app only; the proxy by name 404; the unmanaged container by name 404; the server terminal 403; the team's own app container opens |
+| `scripts/first-run-check.ts` in WebKit, fresh instance on loopback | 4 of 4: registration through the page still works |
+
+Not run: the "Coolify is not set up yet" page seen in a browser (its data was checked, the page was not viewed); two teams on one server.
 
 ## Departure from the frozen spec
 

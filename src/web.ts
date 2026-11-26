@@ -17,6 +17,7 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
+import { isLocalVisitor, mayOpenTerminal } from './terminals.ts';
 import type { Ability, Server } from './types.ts';
 
 const sessions = new Map<string, { userId: number; created: number }>();
@@ -110,6 +111,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   const { store } = ctx();
   const body = method === 'GET' ? {} : await readBody(req);
   if (path === '/register' && method === 'POST') {
+    if (!isLocalVisitor(req.socket.remoteAddress, req.headers)) throw new HttpError(403, 'The first account can only be created from a browser on the Mac that runs Coolify.');
     const u = registerRootUser(String(body.name ?? ''), String(body.email ?? ''), String(body.password ?? ''));
     startSession(res, u.id);
     return send(res, 201, { ok: true });
@@ -123,7 +125,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   if (path === '/state' && method === 'GET') {
     const uid = sessionUser(req);
     const user = uid !== null ? store.get('users', uid) : undefined;
-    return send(res, 200, { version: VERSION, needs_registration: store.all('users').length === 0, user: user ? { id: user.id, name: user.name, email: user.email } : null });
+    return send(res, 200, { version: VERSION, needs_registration: store.all('users').length === 0, registration_open: isLocalVisitor(req.socket.remoteAddress, req.headers), user: user ? { id: user.id, name: user.name, email: user.email } : null });
   }
   const uid = sessionUser(req);
   const user = uid !== null ? store.get('users', uid) : undefined;
@@ -213,7 +215,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
     for (const s of servers) {
       if (!isFunctional(s)) continue;
       const list = await managedContainers(s);
-      for (const c of list ?? []) if (c.state === 'running') containers.push({ server_uuid: s.uuid, server: s.name, name: c.name, state: c.state });
+      for (const c of list ?? []) if (c.state === 'running' && mayOpenTerminal(c.labels, teamId, roleAtLeast(role, 'admin'))) containers.push({ server_uuid: s.uuid, server: s.name, name: c.name, state: c.state });
     }
     return send(res, 200, { servers: servers.map((s) => ({ uuid: s.uuid, name: s.name, functional: isFunctional(s), is_localhost: s.is_localhost })), containers });
   }
@@ -223,6 +225,11 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
     if (!roleAtLeast(role, 'admin') && !body.container) throw new HttpError(403, 'Only admins can open a server terminal.');
     const container = body.container ? String(body.container) : null;
     if (container && !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(container)) throw new HttpError(422, 'Invalid container name.');
+    if (container) {
+      // The name must be a running managed container this caller may open; a typed name is never trusted.
+      const found = ((await managedContainers(server)) ?? []).find((c) => c.name === container && c.state === 'running');
+      if (!found || !mayOpenTerminal(found.labels, teamId, roleAtLeast(role, 'admin'))) throw new HttpError(404, 'Container not found.');
+    }
     const dim = (v: unknown, lo: number, hi: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, Math.floor(n))) : undefined; };
     const t = await startTerminal(teamId, server, container, dim(body.cols, 20, 500), dim(body.rows, 5, 200));
     return send(res, 201, { id: t.id });
