@@ -83,6 +83,17 @@ try {
   }
   await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   await page.screenshot({ path: join(shots, 'real-00-list.png'), fullPage: true });
+  // The Videos page: today's picks and every video, with a player.
+  if (process.env.PROVE_VIDEOS_PAGE) {
+    await page.locator('a', { hasText: 'Videos' }).first().click();
+    await page.waitForSelector('[data-player]', { state: 'attached' });
+    const cards = await page.locator('.card').evaluateAll((els) => els.map((c) => `${c.querySelector('h2')?.textContent ?? ''}: ${c.querySelectorAll('[data-play]').length}`));
+    console.log(`   the Videos page shows: ${cards.join('; ')}`);
+    const picks = page.locator('.card', { hasText: "Today's picks" }).locator('[data-play]');
+    console.log(`   today's picks: ${(await picks.allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim().slice(0, 70)).join(' || ').slice(0, 700)}`);
+    if (await picks.count()) { await picks.first().click(); await sleep(6000); const box = await page.locator('[data-player] iframe').boundingBox(); console.log(`   pressing the first pick opens a player ${Math.round(box?.width ?? 0)} by ${Math.round(box?.height ?? 0)}`); await page.screenshot({ path: join(shots, 'real-videos-page.png') }); }
+    await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+  }
   // Videos its README points to.
   const vids = page.locator('[data-videos]').first();
   if (await vids.count()) {

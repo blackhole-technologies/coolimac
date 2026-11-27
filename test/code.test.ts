@@ -53,3 +53,33 @@ test('the files editor lists only the project\'s own text files and refuses to r
   assert.equal(existsSync(join(dir, 'outside', 'evil.txt')), false);
   assert.throws(() => trialFiles(team.id + 99, trial.uuid), /Not found/);
 });
+
+test('daily picks: chosen once a day, at most three from one repository, and not repeated within thirty days while there is something else', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const { picksOf, feedOf, PICKS } = await import('../src/catalog.ts');
+  const team = ctx().store.all('teams')[0]!;
+  const id = (r: number, n: number): string => `r${r}v${String(n).padStart(8, '0')}`.slice(0, 11);
+  const entry = (r: number, videos: number, shorts: number) => ({ key: `k${r}`, team_id: team.id, repo: `owner/repo${r}`, branch: 'main', directory: '/', description: null, licence: null, stack: null, kind: null, why: null, last_state: 'running', last_note: null, times: 1, tried_at: `2026-11-2${r}T00:00:00.000Z`,
+    videos: [...Array.from({ length: videos }, (_, n) => ({ id: id(r, n), title: `v${n}`, author: 'a' })), ...Array.from({ length: shorts }, (_, n) => ({ id: id(r, 50 + n), title: `s${n}`, author: 'a', short: true }))] });
+  writeFileSync(join(ctx().dataDir, 'catalog.json'), JSON.stringify([entry(1, 8, 2), entry(2, 8, 0), entry(3, 1, 0)]));
+  assert.equal(feedOf(team.id).length, 19);
+  const first = picksOf(team.id, '2026-11-28');
+  const by = (list: Array<{ repo: string; short?: boolean }>, repo: string, short: boolean): number => list.filter((v) => v.repo === repo && !!v.short === short).length;
+  assert.deepEqual([by(first, 'owner/repo1', false), by(first, 'owner/repo2', false), by(first, 'owner/repo3', false), by(first, 'owner/repo1', true)], [PICKS.perRepo, PICKS.perRepo, 1, 2]);
+  assert.deepEqual(picksOf(team.id, '2026-11-28').map((v) => v.id), first.map((v) => v.id), 'the same day gives the same picks');
+  const next = picksOf(team.id, '2026-11-29');
+  const again = next.filter((v) => first.some((f) => f.id === v.id) && v.repo !== 'owner/repo3' && !v.short);
+  assert.deepEqual(again, [], 'the next day picks other videos of the repositories that have more');
+  assert.ok(next.some((v) => v.repo === 'owner/repo3'), 'a repository with one video gives it again rather than nothing');
+});
+
+test('videos: a result is about a repository only when it names it with its owner, GitHub or its own subject; a Short needs more', async () => {
+  const { aboutRepo } = await import('../src/catalog.ts');
+  const repo = { owner: 'N3rson', name: 'Solar-System-3D', description: 'A 3D model of the solar system with planets and moons' };
+  const v = (title: string, snippet = '', channel = ''): { title: string; snippet: string; channel: string } => ({ title, snippet, channel });
+  assert.equal(aboutRepo(v('Solar System 3D on GitHub, a walkthrough'), repo), true);
+  assert.equal(aboutRepo(v('Solar System 3D', 'planets and moons in three.js'), repo), true, 'two words of its description');
+  assert.equal(aboutRepo(v('How the solar system really moves'), repo), false, 'does not name it');
+  assert.equal(aboutRepo(v('Solar System 3D Animation in CSS'), { ...repo, description: null }), false, 'a Short is judged without the description');
+  assert.equal(aboutRepo(v('OmniRoute setup in five minutes'), { owner: 'cheaper-inference', name: 'OmniRoute', description: null }), true, 'a made-up name is enough');
+});

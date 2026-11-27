@@ -49,6 +49,15 @@ enum Main {
             } else { print(ProjectFiles.list(project).joined(separator: "\n")) }
             exit(0)
         }
+        // Prints today's picks and the size of the feed from the app's own catalog, through the code the Videos
+        // window calls, so the rules can be checked without the window.
+        if args.contains("--picks") {
+            let catalog = Catalog.load()
+            let picks = Picks.today(catalog)
+            print("feed: \(Picks.feed(catalog).count) videos from \(catalog.filter { !$0.videos.isEmpty }.count) repositories")
+            for p in picks { print("pick: \(p.repo) | \(p.video.short == true ? "Short" : "video") | \(p.video.from ?? "") | \(p.video.title)") }
+            exit(0)
+        }
         // Keeps the proxy running and prints its port, so its refusals can be checked from outside.
         if args.contains("--proxy-only") {
             guard let port = try? Egress.start() else { exit(1) }
@@ -59,6 +68,8 @@ enum Main {
         if let png = value("--render") { MainActor.assumeIsolated { render(to: URL(fileURLWithPath: png), selecting: value("--render", 2) ?? "tool") }; exit(0) }
         // Proves the app end to end in its real window (Proof.swift), saving pictures in the folder given.
         if let folder = value("--prove") { MainActor.assumeIsolated { Proof.folder = URL(fileURLWithPath: folder) } }
+        // The app starts with its main window every time, whatever was open or closed when it last quit.
+        UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
         CoolimacApp.main()
     }
 }
@@ -114,7 +125,22 @@ struct CoolimacApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var store: TrialStore?
-    func applicationDidFinishLaunching(_ notification: Notification) { NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true) }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true)
+        // macOS can bring the app back with no window at all (it remembers windows that were closed). The app is
+        // of no use without its main window, so one is opened if none has appeared.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            if !NSApp.windows.contains(where: { $0.isVisible && $0.title == "Coolimac" }) {
+                NSApp.sendAction(Selector(("newWindowForTab:")), to: nil, from: nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+    /// Clicking the app in the Dock when it has no window opens its main window again.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { NSApp.sendAction(Selector(("newWindowForTab:")), to: nil, from: nil) }
+        return true
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { store?.stopEverything() } }
 }
@@ -136,6 +162,7 @@ struct ContentView: View {
                     .disabled(RepoRef.parse(address) == nil)
                     .accessibilityLabel("Run")
                     .accessibilityIdentifier("run")
+                Button("Videos…") { AllVideosWindow.open(store) }.accessibilityLabel("Videos page").accessibilityIdentifier("videos-page")
                 Button("Write code…") { CodeWindow.open(store) }.accessibilityLabel("Write code").accessibilityIdentifier("write-code")
             }
             .padding(12)
@@ -392,6 +419,53 @@ struct NoteField: View {
             .textFieldStyle(.roundedBorder)
             .onSubmit { keep(text) }
             .onChange(of: text) { keep($0) }
+    }
+}
+
+/// The videos page: a few picked for today, and every video of every repository tried.
+@MainActor
+enum AllVideosWindow {
+    private static var window: NSWindow?
+    static func open(_ store: TrialStore) {
+        let w = window ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 620), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = "Videos"
+        w.contentView = NSHostingView(rootView: AllVideosView().environmentObject(store))
+        w.isReleasedWhenClosed = false
+        if window == nil { w.center() }
+        window = w
+        w.makeKeyAndOrderFront(nil)
+    }
+}
+
+struct AllVideosView: View {
+    @EnvironmentObject var store: TrialStore
+    private static let from = ["readme": "named in its README", "search": "found by search", "channel": "from its own channel"]
+
+    private func row(_ v: FeedVideo, pick: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(v.video.title).font(.headline)
+                Text([v.repo, v.video.short == true ? "Short" : nil, v.video.from.flatMap { AllVideosView.from[$0] }].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Play") { VideoPlayer.play(v.video) }.accessibilityLabel("Play \(v.video.title)").accessibilityIdentifier("\(pick ? "pick" : "all")-\(v.id)")
+        }
+        .padding(.vertical, 3)
+    }
+
+    var body: some View {
+        let picks = Picks.today(store.catalog)
+        let all = Picks.feed(store.catalog)
+        List {
+            Section("Today's picks: \(picks.count)") {
+                Text("Chosen once a day from the videos of the repositories you have tried: up to ten videos and eight Shorts, at most three from one repository, and nothing picked in the last thirty days while there is something else.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if picks.isEmpty { Text("Nothing to pick from yet. Try a repository first; its videos are found while it is set up.").foregroundStyle(.secondary) }
+                ForEach(picks) { row($0, pick: true) }
+            }
+            Section("Every video: \(all.count)") { ForEach(all) { row($0, pick: false) } }
+        }
+        .frame(minWidth: 560, minHeight: 420)
     }
 }
 

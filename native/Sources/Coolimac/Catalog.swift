@@ -150,7 +150,9 @@ enum Catalog {
         parts.queryItems = [URLQueryItem(name: "search_query", value: "\(name) \(owner) github"), URLQueryItem(name: "hl", value: "en"), URLQueryItem(name: "gl", value: "US")]
         guard let url = parts.url, let html = await page(url, timeout: 20) else { return [] }
         let all = parseSearch(html)
-        let about = all.filter { aboutRepo($0, owner: owner, name: name, description: description) }
+        // A Short carries only a title, so the repository's description words do not count towards it: its title
+        // must name the repository together with its owner or GitHub, or the name must be one nobody writes by chance.
+        let about = all.filter { aboutRepo($0, owner: owner, name: name, description: $0.short ? nil : description) }
         var found: [(id: String, short: Bool, from: String)] = (Array(about.filter { !$0.short }.prefix(6)) + Array(about.filter { $0.short }.prefix(3))).map { ($0.id, $0.short, "search") }
         if let own = all.first(where: { $0.channelId != nil && officialChannel($0.channel, owner: owner, name: name) })?.channelId,
            let feedURL = URL(string: "https://www.youtube.com/feeds/videos.xml?channel_id=\(own)"), let feed = await page(feedURL, timeout: 15),
@@ -179,5 +181,59 @@ enum Catalog {
             found.append(Video(id: id, title: title, author: json["author_name"] as? String ?? "", short: short ? true : nil, from: from))
         }
         return found
+    }
+}
+
+// MARK: the videos page: every video of every repository tried, and a few picked for today (GitTube's feeds and
+// daily picks, by rule instead of by an AI judge; the same rules as the web app's src/catalog.ts)
+
+struct FeedVideo: Identifiable, Hashable {
+    var id: String { video.id }
+    let video: Video
+    let repo: String
+    let directory: String
+}
+
+enum Picks {
+    static let videos = 10, shorts = 8, perRepo = 3, avoidDays = 30
+    private static var file: URL { Catalog.file.deletingLastPathComponent().appendingPathComponent("picks.json") }
+    static func dayKey(_ date: Date = Date()) -> String {
+        let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
+    }
+
+    /// Every video of every repository in the catalog, newest-tried repository first.
+    static func feed(_ catalog: [CatalogEntry]) -> [FeedVideo] {
+        catalog.flatMap { e in e.videos.map { FeedVideo(video: $0, repo: e.repo, directory: e.directory) } }
+    }
+
+    /// Today's picks, chosen once per day and then kept for that day: up to ten videos and eight Shorts, at most
+    /// three from one repository, leaving out what was picked in the last thirty days unless nothing else is left.
+    static func today(_ catalog: [CatalogEntry], day: String = dayKey()) -> [FeedVideo] {
+        var kept = ((try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: [String]].self, from: $0) }) ?? [:]
+        let all = feed(catalog)
+        if kept[day] == nil {
+            let cutoff = dayKey(Date().addingTimeInterval(-Double(avoidDays) * 86400))
+            let recent = Set(kept.filter { $0.key >= cutoff && $0.key < day }.flatMap { $0.value })
+            func choose(_ pool: [FeedVideo], _ count: Int) -> [String] {
+                var out: [String] = []
+                var per: [String: Int] = [:]
+                var repos: [String] = []
+                for v in pool where !repos.contains(v.repo) { repos.append(v.repo) }
+                // Repositories take turns, so one with many videos does not fill the day.
+                for fresh in [true, false] {
+                    for _ in 0..<perRepo where out.count < count {
+                        for repo in repos where out.count < count && (per[repo] ?? 0) < perRepo {
+                            if let next = pool.first(where: { $0.repo == repo && !out.contains($0.id) && (fresh ? !recent.contains($0.id) : true) }) { out.append(next.id); per[repo, default: 0] += 1 }
+                        }
+                    }
+                }
+                return out
+            }
+            let picked = choose(all.filter { $0.video.short != true }, videos) + choose(all.filter { $0.video.short == true }, shorts)
+            if !picked.isEmpty { kept[day] = picked; if let data = try? JSONEncoder().encode(kept) { try? data.write(to: file, options: .atomic) } }
+            return picked.compactMap { id in all.first { $0.id == id } }
+        }
+        return (kept[day] ?? []).compactMap { id in all.first { $0.id == id } }
     }
 }

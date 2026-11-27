@@ -134,7 +134,9 @@ export async function searchVideos(repo: Subject, results = 'https://www.youtube
     const res = await fetch(`${results}?search_query=${encodeURIComponent(`${repo.name} ${repo.owner} github`)}&hl=en&gl=US`, { headers: HEADERS, signal: AbortSignal.timeout(20000) });
     if (!res.ok) return [];
     const all = parseSearch(await res.text());
-    const about = all.filter((v) => aboutRepo(v, repo));
+    // A Short carries only a title, so the repository's description words do not count towards it: its title must
+    // name the repository together with its owner or GitHub, or the name must be one nobody writes by chance.
+    const about = all.filter((v) => aboutRepo(v, v.short ? { ...repo, description: null } : repo));
     const found: Found[] = [...about.filter((v) => !v.short).slice(0, 6), ...about.filter((v) => v.short).slice(0, 3)].map((v) => ({ id: v.id, short: v.short, from: 'search' as const }));
     const own = all.find((v) => v.channelId && officialChannel(v.channel, repo))?.channelId;
     if (own) {
@@ -159,4 +161,45 @@ export async function findVideos(dir: string, repo?: Subject, oembed = 'https://
     } catch { /* YouTube could not be reached: no videos are shown */ }
   }
   return found;
+}
+
+// ---------- the videos page: every video of every repository tried, and a few picked for today (GitTube's feeds
+// and daily picks, by rule instead of by an AI judge)
+
+export interface FeedVideo extends Video { repo: string; key: string }
+const picksFile = (): string => join(ctx().dataDir, 'picks.json');
+const dayKey = (d = new Date()): string => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+/** How many are picked for a day, how many of them one repository may give, and how long a pick is not repeated. */
+export const PICKS = { videos: 10, shorts: 8, perRepo: 3, avoidDays: 30 };
+
+/** Every video of every repository in the catalog, newest-tried repository first. */
+export function feedOf(teamId: number): FeedVideo[] {
+  return catalogOf(teamId).flatMap((e) => e.videos.map((v) => ({ ...v, repo: e.repo, key: e.key })));
+}
+/**
+ * Today's picks, chosen once per day and then kept for that day: up to ten videos and eight Shorts, at most three
+ * from one repository, leaving out what was picked in the last thirty days unless nothing else is left.
+ */
+export function picksOf(teamId: number, day = dayKey()): FeedVideo[] {
+  let kept: Record<string, Record<string, string[]>> = {};
+  try { kept = JSON.parse(readFileSync(picksFile(), 'utf8')) as typeof kept; } catch { /* none yet */ }
+  const mine = (kept[String(teamId)] ??= {});
+  const feed = feedOf(teamId);
+  if (!mine[day]) {
+    const cutoff = dayKey(new Date(Date.now() - PICKS.avoidDays * 86400000));
+    const recent = new Set(Object.entries(mine).filter(([d]) => d >= cutoff && d < day).flatMap(([, ids]) => ids));
+    const choose = (pool: FeedVideo[], count: number): string[] => {
+      const out: string[] = []; const perRepo = new Map<string, number>();
+      // Repositories take turns, so one with many videos does not fill the day.
+      for (const fresh of [true, false]) for (let round = 0; round < PICKS.perRepo && out.length < count; round++) for (const repo of [...new Set(pool.map((v) => v.repo))]) {
+        if (out.length >= count || (perRepo.get(repo) ?? 0) >= PICKS.perRepo) continue;
+        const next = pool.find((v) => v.repo === repo && !out.includes(v.id) && (fresh ? !recent.has(v.id) : true));
+        if (next) { out.push(next.id); perRepo.set(repo, (perRepo.get(repo) ?? 0) + 1); }
+      }
+      return out;
+    };
+    mine[day] = [...choose(feed.filter((v) => !v.short), PICKS.videos), ...choose(feed.filter((v) => v.short), PICKS.shorts)];
+    if (mine[day]!.length) writeFileSync(picksFile(), JSON.stringify(kept, null, 1));
+  }
+  return (mine[day] ?? []).map((id) => feed.find((v) => v.id === id)).filter((v): v is FeedVideo => v !== undefined);
 }

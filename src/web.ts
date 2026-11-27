@@ -18,7 +18,7 @@ import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
 import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile } from './tryrepo.ts';
-import { catalogOf, forget, setNote } from './catalog.ts';
+import { catalogOf, feedOf, forget, picksOf, setNote } from './catalog.ts';
 import { engineSealed, machineEnabled } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
 import { wideListeners } from './exposure.ts';
@@ -250,6 +250,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   const wakeMatch = /^\/trials\/([\w-]+)\/wake$/.exec(path);
   if (wakeMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await wakeTrial(teamId, wakeMatch[1]!, typeof body.command === 'string' ? body.command : undefined)); }
   if (path === '/catalog' && method === 'GET') return send(res, 200, catalogOf(teamId));
+  if (path === '/videos' && method === 'GET') return send(res, 200, { picks: picksOf(teamId), all: feedOf(teamId), notes: Object.fromEntries(catalogOf(teamId).map((e) => [e.key, e.notes ?? {}])) });
   const noteMatch = /^\/catalog\/([\w-]+)\/note$/.exec(path);
   if (noteMatch && method === 'POST') { requireRole('admin'); setNote(teamId, noteMatch[1]!, String(body.id ?? ''), String(body.text ?? '')); return send(res, 200, { ok: true }); }
   const catMatch = /^\/catalog\/([\w-]+)$/.exec(path);
