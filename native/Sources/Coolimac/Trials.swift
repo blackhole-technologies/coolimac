@@ -186,6 +186,9 @@ final class TrialStore: ObservableObject {
         update(id) {
             if code == 0 { $0.state = .ready; $0.note = "It ran and finished without opening a page, which is what a command-line tool does. Type a command to run it again. \(last)" }
             else if code != nil, String(($0.output).suffix(6000)).range(of: "address already in use|EADDRINUSE", options: [.regularExpression, .caseInsensitive]) != nil { $0.state = .failed; $0.note = "It insists on a port of its own, and something else on this Mac is already using that port (often another copy of the same repository). Stop the other one and try again. It printed: \(last)" }
+            // A Go or Rust program that was built but stops without opening a page is a command-line tool that
+            // wanted something (an argument, a folder to work in): it is there to be typed to, not a failure.
+            else if code != nil, ["go", "rust"].contains($0.plan?.stack ?? ""), $0.output.contains("[starting]") { $0.state = .ready; $0.plan?.kind = "tool"; $0.plan?.hint = "./.coolimac-app --help"; $0.why = "A command-line tool. It is built, and you type to it."; $0.note = "It was built, and it stopped without opening a page, so it is a command-line tool, not a web page. Type a command to use it. It printed: \(last)" }
             else if let code { $0.state = .failed; $0.note = "It stopped while installing or starting (exit code \(code)). The last thing it printed: \(last)" }
             else { $0.state = .failed; $0.note = "It did not open a page within thirty minutes." }
         }

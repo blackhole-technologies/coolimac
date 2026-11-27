@@ -70,6 +70,27 @@ try {
   }
   await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   await page.screenshot({ path: join(shots, 'real-00-list.png'), fullPage: true });
+  // Videos its README points to.
+  const vids = page.locator('[data-videos]').first();
+  if (await vids.count()) {
+    await vids.click(); await page.waitForSelector('.modal');
+    console.log(`   Videos: ${(await page.locator('.modal a').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim()).join(' || ').slice(0, 420)}`);
+    await page.locator('.modal button').first().click().catch(() => undefined); await page.keyboard.press('Escape').catch(() => undefined);
+    await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+  }
+  // Sleeping and waking (the app is started with a short sleep time for this check).
+  if (process.env.COOLIMAC_SLEEP_MINUTES && (await page.locator('a', { hasText: 'Open' }).count())) {
+    let text = '';
+    for (let i = 0; i < 90; i++) { await sleep(2000); await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]'); text = ((await page.locator('tbody tr').first().textContent()) ?? '').replace(/\s+/g, ' '); if (text.includes('Asleep')) break; }
+    console.log(`   left alone: ${text.includes('Asleep') ? text.slice(text.indexOf('Asleep'), text.indexOf('Asleep') + 170) : 'it did not go to sleep'}`);
+    if (await page.locator('[data-wake]').count()) {
+      await page.locator('[data-wake]').first().click();
+      for (let i = 0; i < 120; i++) { await sleep(1000); text = ((await page.locator('tbody tr').first().textContent()) ?? '').replace(/\s+/g, ' '); if (text.includes('Running') && (await page.locator('a', { hasText: 'Open' }).count())) break; }
+      const href = await page.locator('a', { hasText: 'Open' }).first().getAttribute('href').catch(() => null);
+      const answer = href ? await context.request.get(href).then((r) => r.status()).catch(() => 0) : 0;
+      console.log(`   after Wake: ${text.includes('Running') ? 'Running' : text.slice(0, 160)}; its page answers ${answer}`);
+    }
+  }
   // "Run on the Mac instead" on a repository that ran in the browser tab, then Remove, and what is left on disk.
   const onMac = page.locator('[data-on-mac]').first();
   if (await onMac.count()) {
@@ -103,6 +124,8 @@ try {
   }
   while (await page.locator('[data-remove]').count() > 0) { await page.locator('[data-remove]').first().click(); await page.locator('.modal button.primary').click(); await Promise.race([page.locator('.overlay').waitFor({ state: 'detached', timeout: 120000 }), page.waitForSelector('.toast', { timeout: 120000 }).then(async (t) => { console.log(`   after pressing Remove the page said: ${((await t.textContent()) ?? '').trim().slice(0, 300)}`); })]).catch(() => undefined); await page.locator('.overlay').waitFor({ state: 'detached', timeout: 15000 }); await sleep(3000); console.log(`   three seconds after Remove the page lists ${await page.locator('[data-remove]').count()} row(s), and the disk holds ${left()} folder(s)`); await page.locator('.overlay').waitFor({ state: 'detached', timeout: 1000 }).catch(async () => { console.log(`   Remove did not finish in two minutes; the page says: ${((await page.textContent('.overlay')) ?? '').replace(/\s+/g, ' ').slice(0, 200)} ${((await page.textContent('.toast').catch(() => '')) ?? '').slice(0, 200)}`); console.log(`   the web app printed: ${errors.split('\n').filter((l) => !/Warning|trace-warnings/.test(l)).join(' | ').slice(-700)}`); throw new Error('remove'); }); await sleep(800); }
   console.log(`   trial folders on disk: ${before} before pressing Remove on each, ${left()} after`);
+  await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+  console.log(`   the Catalog still lists: ${(await page.locator('.card', { hasText: 'Every repository you have tried' }).locator('tbody tr').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim().slice(0, 230)).join(' || ')}`);
 } finally {
   await browser.close();
   server.kill('SIGTERM');

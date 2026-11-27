@@ -17,7 +17,8 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
-import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf } from './tryrepo.ts';
+import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial } from './tryrepo.ts';
+import { catalogOf, forget } from './catalog.ts';
 import { engineSealed, machineEnabled } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
 import { wideListeners } from './exposure.ts';
@@ -231,6 +232,11 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   }
   const outMatch = /^\/trials\/([\w-]+)\/output$/.exec(path);
   if (outMatch && method === 'GET') return send(res, 200, trialOutput(teamId, outMatch[1]!));
+  const wakeMatch = /^\/trials\/([\w-]+)\/wake$/.exec(path);
+  if (wakeMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await wakeTrial(teamId, wakeMatch[1]!)); }
+  if (path === '/catalog' && method === 'GET') return send(res, 200, catalogOf(teamId));
+  const catMatch = /^\/catalog\/([\w-]+)$/.exec(path);
+  if (catMatch && method === 'DELETE') { requireRole('admin'); forget(teamId, catMatch[1]!); return send(res, 200, { ok: true }); }
   const trialMatch = /^\/trials\/([\w-]+)$/.exec(path);
   if (trialMatch && method === 'DELETE') { requireRole('admin'); await removeTrial(teamId, trialMatch[1]!); return send(res, 200, { ok: true }); }
   if (path === '/doors') return send(res, 200, doorList());

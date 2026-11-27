@@ -14,6 +14,8 @@ import { HttpError } from './teams.ts';
 import { detect, type RunPlan } from './detect.ts';
 import { answers, archive, download, githubApi, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
 import { stopEgress } from './egress.ts';
+import { spawnSync } from 'node:child_process';
+import { findVideos, remember } from './catalog.ts';
 import type { Trial } from './types.ts';
 
 // ---------- the address
@@ -50,7 +52,10 @@ async function readRepo(ref: RepoRef): Promise<GitHubFacts> {
 const live = new Map<number, { server?: HttpServer; run?: NativeRun }>();
 
 function setTrial(id: number, patch: Partial<Trial>): void {
-  if (ctx().store.get('trials', id)) ctx().store.update('trials', id, patch);
+  if (!ctx().store.get('trials', id)) return;
+  ctx().store.update('trials', id, patch);
+  // The catalog keeps what each repository turned out to be and how its last try ended.
+  if (patch.state || patch.videos || patch.why) remember(ctx().store.get('trials', id)!);
 }
 const alive = (id: number): boolean => ctx().store.get('trials', id) !== undefined;
 
@@ -62,6 +67,7 @@ export async function startTrial(teamId: number, input: string, onMac = false): 
     team_id: teamId, repo: `${ref.owner}/${ref.repo}`, branch: facts.branch, directory: ref.directory, licence: facts.licence, description: facts.description,
     application_id: null, pack: null, why: null, state: 'building', note: 'Downloading.', urls: [], stack: null, kind: null, tools: [], hint: null, on_mac: onMac,
   });
+  remember(trial, true);
   void run(trial, ref).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
   return trial;
 }
@@ -102,6 +108,8 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
   await download(ref.owner, ref.repo, trial.branch, dir);
   if (!alive(trial.id)) { removeNativeDir(trial.uuid); return; }
   const project = projectOf(trial);
+  // Videos its README points to, looked up while it is being set up.
+  void findVideos(project).then((videos) => { if (videos.length) setTrial(trial.id, { videos }); });
   const plan = detect(project, installed, !trial.on_mac);
   if ('cannot' in plan) {
     setTrial(trial.id, { state: 'cannot', note: plan.cannot });
@@ -129,6 +137,11 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
     return;
   }
 
+  await bringUp(trial, started, plan.kind);
+}
+
+/** Waits for a started program to answer, and records how that went. */
+async function bringUp(trial: Trial, started: NativeRun, kind: RunPlan['kind']): Promise<void> {
   // A server: it is up when its own port answers, or when any port it opened answers (a program that ignores $PORT).
   let exited: number | null | undefined;
   started.child.on('exit', (code) => { exited = code; });
@@ -138,7 +151,7 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
     if (port === null && i % 3 === 2) for (const p of listeningPorts(started)) if (await answers(p)) { port = p; break; }
     if (port !== null) {
       const wide = listening(started).some((l) => l.wide);
-      setTrial(trial.id, { state: 'running', urls: [`http://127.0.0.1:${port}/`], note: plan.kind === 'tab' ? 'It runs in the browser tab: nothing was installed into it, and none of its code runs on this Mac. If it does not look right, run it on the Mac instead.' : wide ? 'While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that.' : null });
+      setTrial(trial.id, { state: 'running', urls: [`http://127.0.0.1:${port}/`], note: kind === 'tab' ? 'It runs in the browser tab: nothing was installed into it, and none of its code runs on this Mac. If it does not look right, run it on the Mac instead.' : wide ? 'While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that.' : null });
       watch(trial.id, started);
       return;
     }
@@ -151,21 +164,36 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
   if (exited === 0) setTrial(trial.id, { state: 'ready', note: `It ran and finished without opening a page, which is what a command-line tool does. Open its terminal to run it again.${last ? ` It ended with: ${last}` : ''}` });
   // A program that ignores the port it is given and finds its own port taken says so in its own words.
   else if (exited !== undefined && /address already in use|EADDRINUSE/i.test((() => { try { return readFileSync(started.log, 'utf8').slice(-6000); } catch { return ''; } })())) setTrial(trial.id, { state: 'failed', note: `It insists on a port of its own, and something else on this Mac is already using that port (often another copy of the same repository). Stop the other one and try again. It printed: ${last}` });
+  // A Go or Rust program that was built but stops without opening a page is a command-line tool that wanted
+  // something (an argument, a folder to work in): it is there to be typed to, not a failure.
+  else if (exited !== undefined && ['go', 'rust'].includes(ctx().store.get('trials', trial.id)?.stack ?? '') && /\[starting\]/.test((() => { try { return readFileSync(started.log, 'utf8'); } catch { return ''; } })())) setTrial(trial.id, { state: 'ready', kind: 'tool', why: 'A command-line tool. It is built, and you type to it in its terminal.', hint: './.coolimac-app --help', note: `It was built, and it stopped without opening a page, so it is a command-line tool, not a web page. Open its terminal to use it. It printed: ${last}` });
   else if (exited !== undefined) setTrial(trial.id, { state: 'failed', note: `It stopped while installing or starting (exit code ${exited}).${last ? ` The last thing it printed: ${last}` : ''}` });
   else setTrial(trial.id, { state: 'failed', note: 'It did not open a page within thirty minutes.' });
 }
 
 /** Marks a running trial as stopped when its program ends by itself, and stops it if it uses more memory than one trial may. */
 function watch(trialId: number, started: NativeRun): void {
+  let lastUsed = Date.now();
   const guard = setInterval(() => {
     if (live.get(trialId)?.run !== started) { clearInterval(guard); return; }
+    // Sleeping, after compiler's sleeping pens: a program nobody has a connection to for a while is stopped to free
+    // memory. Its files and what it installed are kept, so waking it is only starting it again.
+    const port = Number(/:(\d+)\//.exec(ctx().store.get('trials', trialId)?.urls[0] ?? '')?.[1] ?? 0);
+    if (port && inUse(port)) lastUsed = Date.now();
+    else if (sleepAfterMs() > 0 && Date.now() - lastUsed > sleepAfterMs()) {
+      clearInterval(guard);
+      live.delete(trialId);
+      stopRun(started);
+      setTrial(trialId, { state: 'asleep', urls: [], note: `Asleep: nobody used it for ${Math.round(sleepAfterMs() / 60000)} minutes, so its program was stopped to free memory. Its files are kept. Wake it to use it again.` });
+      return;
+    }
     const used = memoryMb(started);
     if (used <= memoryLimitMb()) return;
     clearInterval(guard);
     live.delete(trialId);
     stopRun(started);
     setTrial(trialId, { state: 'exited', urls: [], note: `It was stopped because it was using ${used} MB of memory, more than the ${memoryLimitMb()} MB one trial may use.` });
-  }, 10000);
+  }, 5000);
   guard.unref();
   started.child.on('exit', (code) => {
     clearInterval(guard);
@@ -173,6 +201,31 @@ function watch(trialId: number, started: NativeRun): void {
     live.delete(trialId);
     setTrial(trialId, { state: 'exited', urls: [], note: `Its program stopped (exit code ${code ?? 'none'}). ${lastLines(started.log)}`.trim() });
   });
+}
+
+/** Whether anything has a connection open to a port on this Mac right now. */
+function inUse(port: number): boolean {
+  return spawnSync('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:ESTABLISHED', '-t'], { encoding: 'utf8' }).stdout.trim() !== '';
+}
+/** How long a running program may go unused before it is put to sleep. COOLIMAC_SLEEP_MINUTES sets it; 0 means never. */
+export function sleepAfterMs(): number {
+  const n = Number(process.env.COOLIMAC_SLEEP_MINUTES ?? 20);
+  return Number.isFinite(n) && n >= 0 ? n * 60000 : 20 * 60000;
+}
+
+/** Wakes a sleeping (or stopped) trial: its program is started again from the files already there; nothing is installed again. */
+export async function wakeTrial(teamId: number, uuid: string): Promise<Trial> {
+  const trial = owned(teamId, uuid);
+  if (trial.state !== 'asleep' && trial.state !== 'exited') throw new HttpError(409, 'It is not asleep.');
+  if (!existsSync(join(nativeDir(trial.uuid), 'src'))) throw new HttpError(410, 'Its files are no longer there. Remove it and try it again.');
+  const project = projectOf(trial);
+  const plan = detect(project, installed, !trial.on_mac);
+  if ('cannot' in plan || !plan.start) throw new HttpError(422, 'There is nothing to start for it.');
+  setTrial(trial.id, { state: 'building', note: 'Waking.' });
+  const started = await startProgram(nativeDir(trial.uuid), { ...plan, install: null }, 'run', project);
+  live.set(trial.id, { run: started });
+  void bringUp(trial, started, plan.kind).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
+  return ctx().store.get('trials', trial.id)!;
 }
 
 export function trialsOf(teamId: number): Array<Trial & { application_path: string | null; status: string | null; output: boolean; terminal: boolean; files: boolean }> {
@@ -231,6 +284,7 @@ export function stopAllTrials(): void {
 /** At start: a trial left as running or building by an app that has since closed is no longer running. */
 export function settleTrialsAtStart(): void {
   for (const t of ctx().store.all('trials')) {
-    if (t.state === 'running' || t.state === 'building') setTrial(t.id, { state: 'exited', urls: [], note: 'It stopped when the app was closed. Remove it and try it again.' });
+    if (t.state === 'running' && (t.kind === 'server' || t.kind === 'tab')) setTrial(t.id, { state: 'asleep', urls: [], note: 'Asleep: its program stopped when the app was closed. Its files are kept. Wake it to use it again.' });
+    else if (t.state === 'running' || t.state === 'building') setTrial(t.id, { state: 'exited', urls: [], note: 'It stopped when the app was closed. Remove it and try it again.' });
   }
 }

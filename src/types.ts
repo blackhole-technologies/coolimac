@@ -361,13 +361,16 @@ export interface Trial extends Row {
   pack: BuildPack | null;
   why: string | null;
   /** ready: a tool that is installed and waiting to be typed to. */
-  state: 'building' | 'running' | 'ready' | 'exited' | 'failed' | 'cannot';
+  /** asleep: it ran, nobody used it for a while, and its program was stopped to free memory; its files are kept. */
+  state: 'building' | 'running' | 'ready' | 'exited' | 'failed' | 'cannot' | 'asleep';
   /** What it is and what it needs, kept so its terminal can be opened later. */
   stack?: string | null;
   /** tab: run in the browser tab (nothing installed into it, none of its code started on the Mac). */
   kind?: 'page' | 'server' | 'tool' | 'tab' | null;
   /** The person asked for the way that runs on the Mac, though the browser tab would do. */
   on_mac?: boolean;
+  /** The YouTube videos its README points to that exist and can be played. */
+  videos?: Array<{ id: string; title: string; author: string }>;
   tools?: string[];
   hint?: string | null;
   note: string | null;
