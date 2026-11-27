@@ -205,13 +205,13 @@ struct Engine {
     /// its port, and the proxy.
     static func sealedEnv(trial: URL, tools: [String], port: Int, proxy: Int) -> [String: String] {
         var bins: [String] = []
-        for t in ["node"] + tools { if let p = toolPath(t) { let d = URL(fileURLWithPath: p).deletingLastPathComponent().path; if !bins.contains(d) { bins.append(d) } } }
+        for t in ["node"] + tools { if let p = toolPath(t) { let d = URL(fileURLWithPath: p).deletingLastPathComponent().realPath.path; if !bins.contains(d) { bins.append(d) } } }
         let inside: (String) -> String = { trial.appendingPathComponent($0).path }
         let proxyURL = "http://127.0.0.1:\(proxy)"
         var env: [String: String] = [
             "PATH": (bins + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]).joined(separator: ":"),
             "HOME": inside("home"), "TMPDIR": inside("tmp"), "XDG_CACHE_HOME": inside("cache"), "XDG_CONFIG_HOME": inside("home/.config"), "XDG_DATA_HOME": inside("home/.local/share"),
-            "PORT": String(port), "HOST": "127.0.0.1", "NODE_ENV": "production", "CI": "true", "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
+            "PORT": String(port), "HOST": "127.0.0.1", "CI": "true", "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
             "npm_config_cache": inside("cache/npm"), "npm_config_update_notifier": "false", "COREPACK_HOME": inside("cache/corepack"),
             "BUN_INSTALL_CACHE_DIR": inside("cache/bun"), "DENO_DIR": inside("cache/deno"), "NEXT_TELEMETRY_DISABLED": "1", "ASTRO_TELEMETRY_DISABLED": "1",
             "PIP_CACHE_DIR": inside("cache/pip"), "PIP_DISABLE_PIP_VERSION_CHECK": "1", "UV_CACHE_DIR": inside("cache/uv"), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",

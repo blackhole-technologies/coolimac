@@ -57,7 +57,10 @@ enum Detect {
         if has(dir, "pnpm-lock.yaml") && installed("pnpm") { pm = "pnpm" }
         else if (has(dir, "bun.lockb") || has(dir, "bun.lock")) && installed("bun") { pm = "bun" }
         else if has(dir, "yarn.lock") && installed("yarn") { pm = "yarn" }
-        let install = pm == "npm" ? "npm install --no-audit --no-fund" : "\(pm) install"
+        // A repository that ships its own node_modules (often committed from Windows) has launchers that are not
+        // runnable on a Mac; `npm rebuild` makes them again after installing.
+        let shipped = has(dir, "node_modules") ? " && npm rebuild --no-audit --no-fund" : ""
+        let install = pm == "npm" ? "npm install --include=dev --no-audit --no-fund\(shipped)" : "\(pm) install"
         let run: (String) -> String = { "\(pm) run \($0)" }
         // npm hands a script only the arguments after `--`; the others pass them straight on.
         let runWith: (String, String) -> String = { "\(run($0)) \(pm == "npm" ? "-- " : "")\($1)" }

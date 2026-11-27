@@ -49,7 +49,10 @@ function detectNode(dir: string, installed: (tool: string) => boolean): RunPlan 
   if (has(dir, 'pnpm-lock.yaml') && installed('pnpm')) pm = 'pnpm';
   else if ((has(dir, 'bun.lockb') || has(dir, 'bun.lock')) && installed('bun')) pm = 'bun';
   else if (has(dir, 'yarn.lock') && installed('yarn')) pm = 'yarn';
-  const install = pm === 'npm' ? 'npm install --no-audit --no-fund' : `${pm} install`;
+  // A repository that ships its own node_modules (often committed from Windows) has launchers that are not
+  // runnable on a Mac; `npm rebuild` makes them again after installing.
+  const shipped = has(dir, 'node_modules') ? ' && npm rebuild --no-audit --no-fund' : '';
+  const install = pm === 'npm' ? `npm install --include=dev --no-audit --no-fund${shipped}` : `${pm} install`;
   const run = (s: string): string => `${pm} run ${s}`;
   // npm hands a script only the arguments after `--`; the others pass them straight on.
   const runWith = (s: string, args: string): string => `${run(s)} ${pm === 'npm' ? '-- ' : ''}${args}`;

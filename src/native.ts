@@ -133,12 +133,14 @@ function freePort(): Promise<number> {
 
 /** Everything a sealed program is given: where its tools are, a home and caches of its own inside its folder, its port, and the proxy. */
 export function sealedEnv(dir: string, tools: string[], port: number, proxy: number): Record<string, string> {
-  const bins = [...new Set(['node', ...tools].map((t) => toolPath(t)).filter((p): p is string => p !== null).map((p) => dirname(p)))];
+  const bins = [...new Set(['node', ...tools].map((t) => toolPath(t)).filter((p): p is string => p !== null).map((p) => realpathSync(dirname(p))))];
+  // The folder is given by its real path: a sealed program cannot follow a link that sits elsewhere in the home
+  // folder (a version manager such as fnm puts Node behind one), and npm then fails to launch install scripts.
   const inside = (name: string): string => join(dir, name);
   const env: Record<string, string> = {
     PATH: [...bins, '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
     HOME: inside('home'), TMPDIR: inside('tmp'), XDG_CACHE_HOME: inside('cache'), XDG_CONFIG_HOME: inside('home/.config'), XDG_DATA_HOME: inside('home/.local/share'),
-    PORT: String(port), HOST: '127.0.0.1', NODE_ENV: 'production', CI: 'true', TERM: 'xterm-256color', LANG: 'en_US.UTF-8',
+    PORT: String(port), HOST: '127.0.0.1', CI: 'true', TERM: 'xterm-256color', LANG: 'en_US.UTF-8',
     npm_config_cache: inside('cache/npm'), npm_config_update_notifier: 'false', COREPACK_HOME: inside('cache/corepack'),
     BUN_INSTALL_CACHE_DIR: inside('cache/bun'), DENO_DIR: inside('cache/deno'), NEXT_TELEMETRY_DISABLED: '1', ASTRO_TELEMETRY_DISABLED: '1',
     PIP_CACHE_DIR: inside('cache/pip'), PIP_DISABLE_PIP_VERSION_CHECK: '1', UV_CACHE_DIR: inside('cache/uv'), PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1',
