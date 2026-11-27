@@ -1,14 +1,32 @@
 # Audit, settled — can coolify-macos be used as part of GitTube?
 
 **Date:** 2026-11-27
-**Replaces:** the verdicts of the two audits of 2026-11-26, which disagreed with each other. Their test results stand; their verdicts do not.
+**Replaces:** the verdicts of the two audits of 2026-11-26, which disagreed with each other. Their test results stand; their verdicts do not. Corrected later on 27 November when the owner said what the product is; the first version of this file answered a flat "no" on the wrong picture.
 **Question asked by the owner:** can this project be used as part of GitTube?
+
+## Read this first: the picture every earlier verdict used was wrong
+
+The owner said on 27 November: the product is **online**, and his Mac is only where it is **tested** before it goes online ("that was only so we could test the web app"). GitTube's documents of 22 November, and all three verdicts written in this project, treated the Mac as the product's permanent server. Anything below that depends on "the Mac is the server" is about the test bench, not the product.
 
 ## Verdict
 
-**No.** It is not a part of GitTube and should not be made into one.
+**What coolify-macos is.** A program that runs on one Mac and uses a browser window as its screen. It is not a web app (nothing is online, nobody else can reach it) and not a native Mac app (no application, no installer). It is a clone of another product, Coolify, under that product's name.
 
-GitTube, in the owner's words of 22 November, is "an online version" of BitTube: a person pastes a GitHub repo and GitTube runs it so they can test it; command-line tools, full-stack apps and the rest; with videos about the repo. coolify-macos is a clone of another product (Coolify), under that product's name, for one person managing long-lived apps on their own Mac. It is a program on one Mac with a browser window as its screen. It is not online, not a native Mac app, and not built for other people.
+**Can it be used as part of GitTube?** Not as it is. One part of it is the kind of thing an online GitTube needs: an engine that takes a GitHub address, builds the repo (its own Dockerfile, its compose file, or automatically with Railpack), runs it on a Linux computer, and gives back an address, logs and a terminal. It already drives remote Linux servers over SSH, which is the online case.
+
+**What decides it, and is not known.** It runs every app as a container on one shared Docker engine. That is not safe for code from strangers. Online, each run needs its own sealed space on the server. Whether this engine can be given that on a real server has **not been researched**. If it cannot, the engine is the wrong base however well the rest works.
+
+**What else it lacks for an online product.** Runs that end by themselves and clean up; visitors (it has one owner, no accounts for other people, no rule that only the person who started a run can open it); everything about the repo itself (licence handling, videos, the catalog).
+
+## What steps A to E are worth for an online product
+
+| Step | What was built | Worth |
+|---|---|---|
+| A | The engine runs inside an Apple `container` machine instead of Docker Desktop | Only as a local stand-in for a server while testing on the Mac |
+| B | Ports of apps in that machine open on the Mac at 127.0.0.1 | None. Test bench only |
+| C | A member opens only their own team's containers; the first account only from the Mac itself | Some. An online version needs both ideas |
+| D | The machine is cut off from the internet and the home network, with a relay as its one way out | The idea carries over (a run online should not reach whatever it likes). The Apple-specific parts do not |
+| E | A "Try a repo" page: paste a GitHub address, it is built, run, opened and removed | Yes. It is the paste-a-repo flow. Six repos tried: four ran |
 
 ## What was wrong in the earlier audits
 
@@ -18,9 +36,9 @@ GitTube, in the owner's words of 22 November, is "an online version" of BitTube:
 | "A credible base for stage 2", "Yes, as a base" | second audit | **Withdrawn.** It needs Node and Apple's `container` tool installed by hand, runs only on Apple silicon with macOS 26, and has no installer or window of its own. A person cannot download and use it. |
 | Steps A to F as a way forward | second audit, the plan | Steps A to E were built here and their checks ran. They made this clone safer and added a "Try a repo" page. They did not move GitTube forward: GitTube's own plan was still at phase 0 afterwards. This repeated a failure GitTube's assessment had already named: retrofitting a Mac app instead of building the hosted one. |
 
-## What this session proved that GitTube's design needs
+## Facts about the test bench (Apple's `container` tool on the owner's Mac)
 
-These are facts from commands run on the owner's Mac (Apple `container` 1.5.0, macOS 26.5.1) on 26 November. Each bears on GitTube's design part 01 (`runner`). They are evidence for GitTube to use, not code to copy.
+These matter only for testing on the Mac. They say nothing about a real server. These are facts from commands run on the owner's Mac (Apple `container` 1.5.0, macOS 26.5.1) on 26 November. Each bears on GitTube's design part 01 (`runner`). They are evidence for GitTube to use, not code to copy.
 
 | # | Fact | Bears on |
 |---|---|---|
@@ -51,6 +69,9 @@ A machine per run; lifetimes, idle stop and the sweep; accounts for other people
 - Nothing from this project runs on the Mac. No machine, volume or network of this project exists. The owner's real data folder was never touched by the new code.
 - Work on this project is stopped. Steps D2 and F of the plan are not to be done here.
 
-## What follows for GitTube
+## For the next session in this project
 
-Only GitTube's own plan moves GitTube. It is at phase 0 and waits on the owner's answers to OD-01, OD-02 and OD-06 in its spec. Facts 4, 5 and 8 above should reach its design part 01 before phase 1 starts, because they change what "sealed" can honestly claim. GitTube's rules forbid writing into its folder from this project, so that note has to be written from a session opened there.
+- Do not continue steps D2 or F. They are test-bench work.
+- The open question that decides whether this engine is worth anything to the owner's product: can strangers' runs be isolated on a real Linux server with this design? Research it, with sources read that day, before building anything.
+- The owner is not a developer. Tables of passes, code and screenshots of this app's screens told him nothing.
+- This session did not open or change `~/Projects/gittube` or `~/Projects/bit-tube` beyond reading; the owner does not want this project's sessions working there.
