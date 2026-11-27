@@ -20,11 +20,15 @@ export function nativeDir(uuid: string): string {
   return join(root(), uuid);
 }
 
+/** Where GitHub answers questions and hands out downloads. The proof scripts point these at a stand-in on this Mac; nothing else changes them. */
+export const githubApi = (): string => process.env.COOLIMAC_GITHUB_API ?? 'https://api.github.com';
+export const githubDownloads = (): string => process.env.COOLIMAC_GITHUB_DOWNLOADS ?? 'https://codeload.github.com';
+
 /** Downloads the repository's files at one branch into `<dir>/src`. Nothing in them is run. */
 export async function download(owner: string, repo: string, branch: string, dir: string): Promise<void> {
   const src = join(dir, 'src');
   mkdirSync(src, { recursive: true, mode: 0o700 });
-  const res = await fetch(`https://codeload.github.com/${owner}/${repo}/tar.gz/refs/heads/${encodeURIComponent(branch)}`, { signal: AbortSignal.timeout(120000) });
+  const res = await fetch(`${githubDownloads()}/${owner}/${repo}/tar.gz/refs/heads/${encodeURIComponent(branch)}`, { signal: AbortSignal.timeout(120000) });
   if (!res.ok || !res.body) throw new Error(`GitHub answered ${res.status} for the download.`);
   await new Promise<void>((done, fail) => {
     // bsdtar refuses absolute paths and `..` unless told otherwise.

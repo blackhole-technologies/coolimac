@@ -58,10 +58,15 @@ struct Engine {
 
     // MARK: GitHub
 
+    /// Where GitHub answers questions and hands out downloads. The proof scripts point these at a stand-in on this
+    /// Mac; nothing else changes them.
+    static var githubApi: String { ProcessInfo.processInfo.environment["COOLIMAC_GITHUB_API"] ?? "https://api.github.com" }
+    static var githubDownloads: String { ProcessInfo.processInfo.environment["COOLIMAC_GITHUB_DOWNLOADS"] ?? "https://codeload.github.com" }
+
     struct Facts { let branch: String; let licence: String? }
 
     static func facts(_ ref: RepoRef) async throws -> Facts {
-        var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(ref.owner)/\(ref.repo)")!)
+        var request = URLRequest(url: URL(string: "\(githubApi)/repos/\(ref.owner)/\(ref.repo)")!)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Coolimac", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -80,7 +85,7 @@ struct Engine {
         let src = trial.appendingPathComponent("src", isDirectory: true)
         try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
         let encoded = branch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? branch
-        let url = URL(string: "https://codeload.github.com/\(ref.owner)/\(ref.repo)/tar.gz/refs/heads/\(encoded)")!
+        let url = URL(string: "\(githubDownloads)/\(ref.owner)/\(ref.repo)/tar.gz/refs/heads/\(encoded)")!
         let (file, response) = try await URLSession.shared.download(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw EngineError.message("GitHub would not give the download for that branch.") }
         // bsdtar refuses absolute paths and `..` unless told otherwise.

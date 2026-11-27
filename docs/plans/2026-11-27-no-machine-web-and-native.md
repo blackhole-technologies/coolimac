@@ -11,7 +11,8 @@
 | N4 | The web app | done | 2026-11-27 |
 | N5 | The native Mac app in Swift | done | 2026-11-27 |
 | N6 | Both apps decide the same and seal the same, held by tests | done | 2026-11-27 |
-| N7 | Tried with real GitHub repositories | **not done by the session**: see "Not done" | |
+| N7 | Tried with real GitHub repositories | **not done**: the session was refused a fourth time on 2026-11-27. `scripts/prove-real.ts` is written and has never been run | |
+| N9 | Both apps taken end to end through their real page and real window, with the projects in `examples/` | done; these are projects the session wrote, not real repositories | 2026-11-27 |
 | N8 | Small JavaScript and Python projects run inside the browser tab (WebAssembly) | not started | |
 
 ## How to run them
@@ -98,11 +99,22 @@ All with stand-in repositories and probe programs written by the session.
 
 Found and fixed on the way: the first seal still let a program read the clipboard, launch other apps, capture the screen, read other programs' temporary files, signal other programs, read settings and reach the home network; a rule meant to keep other devices out did nothing and was removed; a space in the data folder's name ("Application Support") broke Node programs in both apps; Foundation's path resolving dropped `/private`, which would have made the Swift seal wrong for a folder under `/tmp`.
 
+## End-to-end runs on 2026-11-27, with the session's own example projects
+
+The eight projects in `examples/` were written by the session. A stand-in for GitHub (`scripts/fake-github.ts`) serves them. The owner said the same day that these do not count as complete; they show the apps' own paths work, not that real repositories run.
+
+| Run | What it does | Result |
+|---|---|---|
+| `node scripts/prove-web.ts` | A fresh web app in WebKit: creates the account, pastes each example, opens what runs, types to two tools in their terminals, downloads a copy, removes everything | every step passed |
+| `node scripts/prove-native.ts` | The Mac app started with `--prove`: its real window, the same eight examples through the code its buttons call, the page read from inside the window, pictures of the window taken by macOS | every step passed |
+| `node scripts/prove-native-clicks.ts` | The Mac app started normally and worked from outside through macOS accessibility: address box filled, Run, Stop, a command typed to a tool, Remove pressed | every step passed |
+
+Pictures are in `docs/proof/`. Changed on the way: "Keep a copy" in the web page was swallowed by the page's own link handling; the Mac app's buttons had no names for accessibility; a newly added repository was scrolled out of the Mac app's list; the Mac app left a trial folder behind after a forced quit and now clears leftovers when it starts.
+
 ## Not done, and why
 
 - **No real GitHub repository was run by the session.** Three attempts were refused by the session's own safety layer before they ran ("Unauthorized Access"): running someone else's repository on the owner's Mac is not something the session may do by itself. So the fetch from the real GitHub and the behaviour of real projects are **unchecked**. The owner can check by pasting a repository into either app.
-- The web app's terminal for a tool was checked by starting the same sealed shell with commands in place of a keyboard; it was not typed into in a browser.
-- The native app's window was looked at as an off-screen drawing with sample trials, not as the live window with a real repository in it. Its "Keep a copy" asks where with a system panel, which was not exercised.
+- The native app's "Keep a copy" asks where with a system panel; the copying was run, the panel was not pressed.
 - N8: nothing runs inside the browser tab by WebAssembly. A plain page already runs in the tab because it is only files.
 - Nothing asks a repository for the settings or secrets it needs; a project that needs a database or keys will fail and say what it printed.
 - `sandbox-exec` is marked deprecated by Apple (web search of 2026-11-27; not read on Apple's own page).

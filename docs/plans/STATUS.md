@@ -10,4 +10,4 @@
 |---|---|---|
 | [2026-11-22-coolify-macos-build-plan.md](2026-11-22-coolify-macos-build-plan.md) | Architecture choices and tickets T1–T13 | complete · 13 of 13 done |
 | [2026-11-26-sealed-engine-steps.md](2026-11-26-sealed-engine-steps.md) | Steps A–F from the second audit; what step A built and its checks | stopped · A to E done, D2 and F not to be done here |
-| [2026-11-27-no-machine-web-and-native.md](2026-11-27-no-machine-web-and-native.md) | Running repos with no Linux machine: what the seal refuses, how a repo is run, what each app has, the checks, what is unchecked | current · N1–N6 done, N7 awaits the owner, N8 not started |
+| [2026-11-27-no-machine-web-and-native.md](2026-11-27-no-machine-web-and-native.md) | Running repos with no Linux machine: what the seal refuses, how a repo is run, what each app has, the checks, what is unchecked | current · N1–N6 and N9 (end to end with example projects) done, N7 (real repositories) not done, N8 not started |

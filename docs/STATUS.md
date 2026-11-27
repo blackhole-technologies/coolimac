@@ -10,6 +10,7 @@
 |---|---|---|
 | [specs/](specs/STATUS.md) | The frozen spec of 2026-11-22 and requirement status | current |
 | [plans/](plans/STATUS.md) | The build plan (complete); the sealed-engine plan (stopped after E); the no-machine plan, web app and native app (current) | current |
+| proof/ | Pictures saved by the end-to-end runs of 2026-11-27 (`web-*` from the web page, `native-*` from the Mac app's window), made with the example projects, not real repositories | current |
 | [audits/](audits/STATUS.md) | Whether this project can be part of GitTube: corrected answer of 2026-11-27 and what the `sealed-engine` work is worth | current |
 
 ## Not tracked

@@ -36,6 +36,8 @@ enum Main {
         }
         // Draws the window's contents with sample trials into a picture, so the layout can be looked at without the screen.
         if let png = value("--render") { MainActor.assumeIsolated { render(to: URL(fileURLWithPath: png), selecting: value("--render", 2) ?? "tool") }; exit(0) }
+        // Proves the app end to end in its real window (Proof.swift), saving pictures in the folder given.
+        if let folder = value("--prove") { MainActor.assumeIsolated { Proof.folder = URL(fileURLWithPath: folder) } }
         CoolimacApp.main()
     }
 }
@@ -81,7 +83,10 @@ struct CoolimacApp: App {
             ContentView()
                 .environmentObject(store)
                 .frame(minWidth: 980, minHeight: 620)
-                .onAppear { delegate.store = store }
+                .onAppear {
+                    delegate.store = store
+                    if let folder = Proof.folder { Proof.folder = nil; let proof = Proof(store: store, out: folder); Task { await proof.run() } }
+                }
         }
     }
 }
@@ -103,9 +108,13 @@ struct ContentView: View {
                 TextField("https://github.com/owner/name", text: $address)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(run)
+                    .accessibilityLabel("GitHub address")
+                    .accessibilityIdentifier("address")
                 Button("Run", action: run)
                     .keyboardShortcut(.defaultAction)
                     .disabled(RepoRef.parse(address) == nil)
+                    .accessibilityLabel("Run")
+                    .accessibilityIdentifier("run")
             }
             .padding(12)
             Text("Paste a public GitHub repository. It runs directly on this Mac, sealed by macOS so it cannot reach your files. No Docker and no Linux machine.")
@@ -114,16 +123,22 @@ struct ContentView: View {
                 .padding(.horizontal, 12).padding(.bottom, 10)
             Divider()
             HSplitView {
-                List(selection: $store.selected) {
-                    ForEach(store.trials) { trial in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(trial.repo + (trial.directory.isEmpty ? "" : " /\(trial.directory)")).font(.headline)
-                            Text(trial.state.rawValue).font(.subheadline)
-                                .foregroundStyle(trial.state == .running || trial.state == .ready ? Color.green : trial.state == .working ? Color.secondary : Color.orange)
+                ScrollViewReader { proxy in
+                    List(selection: $store.selected) {
+                        ForEach(store.trials) { trial in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(trial.repo + (trial.directory.isEmpty ? "" : " /\(trial.directory)")).font(.headline)
+                                Text(trial.state.rawValue).font(.subheadline)
+                                    .foregroundStyle(trial.state == .running || trial.state == .ready ? Color.green : trial.state == .working ? Color.secondary : Color.orange)
+                            }
+                            .padding(.vertical, 3)
+                            .tag(trial.id)
+                            .id(trial.id)
                         }
-                        .padding(.vertical, 3)
-                        .tag(trial.id)
                     }
+                    // A repo just added goes to the top of the list: keep it in view.
+                    .onChange(of: store.selected) { selected in if let selected { withAnimation { proxy.scrollTo(selected, anchor: .top) } } }
+                    .onChange(of: store.trials.count) { _ in if let selected = store.selected { proxy.scrollTo(selected, anchor: .top) } }
                 }
                 .frame(minWidth: 230, idealWidth: 260, maxWidth: 340)
                 Detail(trial: store.trials.first { $0.id == store.selected })
@@ -149,21 +164,25 @@ struct Detail: View {
     var body: some View {
         if let trial {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(trial.why.isEmpty ? trial.state.rawValue : trial.why)
-                        Text(trial.licence.map { "Licence: \($0). Respecting it is up to you." } ?? "No licence was found. Respecting the owner's rights is up to you.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        if let kept { Text("A copy is in \(kept)").font(.caption).foregroundStyle(.secondary) }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(trial.why.isEmpty ? trial.state.rawValue : trial.why)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(trial.licence.map { "Licence: \($0). Respecting it is up to you." } ?? "No licence was found. Respecting the owner's rights is up to you.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            if let kept { Text("A copy is in \(kept)").font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer()
+                        if trial.state == .running, trial.port != nil {
+                            Toggle("Output", isOn: $showOutput).toggleStyle(.button).accessibilityLabel("Output").accessibilityIdentifier("output")
+                            Button("Open in browser") { if let port = trial.port, let url = URL(string: "http://127.0.0.1:\(port)/") { NSWorkspace.shared.open(url) } }
+                                .accessibilityLabel("Open in browser").accessibilityIdentifier("open-in-browser")
+                            Button("Stop") { store.stop(trial.id) }.accessibilityLabel("Stop").accessibilityIdentifier("stop")
+                        }
+                        if trial.hasFiles && trial.state != .working { Button("Keep a copy…") { keep(trial) }.accessibilityLabel("Keep a copy").accessibilityIdentifier("keep-a-copy") }
+                        Button("Remove", role: .destructive) { store.remove(trial.id) }.accessibilityLabel("Remove").accessibilityIdentifier("remove")
                     }
-                    Spacer()
-                    if trial.state == .running, trial.port != nil {
-                        Toggle("Output", isOn: $showOutput).toggleStyle(.button)
-                        Button("Open in browser") { if let port = trial.port, let url = URL(string: "http://127.0.0.1:\(port)/") { NSWorkspace.shared.open(url) } }
-                        Button("Stop") { store.stop(trial.id) }
-                    }
-                    if trial.hasFiles && trial.state != .working { Button("Keep a copy…") { keep(trial) } }
-                    Button("Remove", role: .destructive) { store.remove(trial.id) }
                 }
                 .padding(10)
                 if !trial.note.isEmpty && trial.state == .running {
@@ -171,9 +190,9 @@ struct Detail: View {
                 }
                 Divider()
                 if trial.state == .running, let folder = trial.pageFolder {
-                    RepoWebView(source: .folder(folder)).id(trial.id)
+                    RepoWebView(source: .folder(folder), trialID: trial.id).id(trial.id)
                 } else if trial.state == .running, let port = trial.port, !showOutput {
-                    RepoWebView(source: .port(port)).id("\(trial.id)-\(port)")
+                    RepoWebView(source: .port(port), trialID: trial.id).id("\(trial.id)-\(port)")
                 } else {
                     OutputView(note: trial.state == .running ? "" : trial.note, output: trial.output)
                     if trial.isTool && trial.state == .ready {
@@ -184,7 +203,10 @@ struct Detail: View {
                                 .font(.system(.body, design: .monospaced))
                                 .onSubmit { send(trial) }
                                 .disabled(trial.busy)
-                            if trial.busy { Button("Stop") { store.stop(trial.id) } } else { Button("Run") { send(trial) }.disabled(command.trimmingCharacters(in: .whitespaces).isEmpty) }
+                                .accessibilityLabel("Command")
+                                .accessibilityIdentifier("command")
+                            if trial.busy { Button("Stop") { store.stop(trial.id) }.accessibilityLabel("Stop the command").accessibilityIdentifier("stop-command") }
+                            else { Button("Run") { send(trial) }.disabled(command.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityLabel("Run the command").accessibilityIdentifier("run-command") }
                         }
                         .padding(10)
                         Text("Commands run inside the seal, in this repository's folder: they cannot reach your files.")
@@ -240,6 +262,7 @@ struct OutputView: View {
 struct RepoWebView: NSViewRepresentable {
     enum Source { case folder(URL), port(Int) }
     let source: Source
+    let trialID: String
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -249,6 +272,7 @@ struct RepoWebView: NSViewRepresentable {
         case .folder: view.load(URLRequest(url: URL(string: "repo://page/")!))
         case .port(let port): view.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!))
         }
+        WebViews.shown[trialID] = view
         return view
     }
 

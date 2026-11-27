@@ -15,7 +15,8 @@ function go(path: string): void { history.pushState({}, '', path); void render()
 window.addEventListener('popstate', () => void render());
 document.addEventListener('click', (e) => {
   const a = (e.target as HTMLElement).closest('a[href]') as HTMLAnchorElement | null;
-  if (a && a.origin === location.origin && !a.target && !e.metaKey && !e.ctrlKey) { e.preventDefault(); go(a.pathname + a.search); }
+  // A link that downloads a file is left to the browser; every other link inside the app changes the page in place.
+  if (a && a.origin === location.origin && !a.target && !a.hasAttribute('download') && !e.metaKey && !e.ctrlKey) { e.preventDefault(); go(a.pathname + a.search); }
 });
 
 function onEvent(fn: (name: string, data: any) => void): void { listeners.add(fn); cleanup.push(() => listeners.delete(fn)); }
@@ -162,7 +163,7 @@ async function tryPage(): Promise<void> {
   const STATE: Record<string, string> = { building: 'Working', running: 'Running', ready: 'Ready: type to it in its terminal', exited: 'Ran and stopped', failed: 'Failed', cannot: 'Cannot run here' };
   const rows = trials.map((t) => `<tr><td><div><a href="https://github.com/${esc(t.repo)}" target="_blank" rel="noreferrer">${esc(t.repo)}</a>${t.directory !== '/' ? ` <span class="dim mono">${esc(t.directory)}</span>` : ''}</div><div class="dim">${esc(t.why ?? '')}${t.licence ? ` Licence: ${esc(t.licence)}.` : ' No licence was found.'}</div></td>
     <td><div>${esc(STATE[t.state] ?? t.state)}</div>${t.note ? `<div class="dim" style="max-width:420px;white-space:normal">${esc(t.note)}</div>` : ''}</td>
-    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.output ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/output" target="_blank" rel="noreferrer">Output</a>` : ''} ${t.terminal ? `<button class="btn small" data-terminal="${esc(t.uuid)}" data-name="${esc(t.repo)}">Terminal</button>` : ''} ${t.files ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/download">Keep a copy</a>` : ''} <button class="btn small danger" data-remove="${esc(t.uuid)}">Remove</button></td></tr>`);
+    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.output ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/output" target="_blank" rel="noreferrer">Output</a>` : ''} ${t.terminal ? `<button class="btn small" data-terminal="${esc(t.uuid)}" data-name="${esc(t.repo)}">Terminal</button>` : ''} ${t.files ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/download" download>Keep a copy</a>` : ''} <button class="btn small danger" data-remove="${esc(t.uuid)}">Remove</button></td></tr>`);
   shell({ title: 'Try a repo', content:
     card('Try a repo', `<form id="try" class="stack"><p class="dim" style="margin:0">Paste the address of a public GitHub repository. It runs directly on this Mac, sealed by macOS so it cannot reach your files. No Docker and no Linux machine is used. Respecting its licence is up to you.</p><div class="row" style="gap:8px"><input name="url" placeholder="https://github.com/owner/name" style="flex:1" autocomplete="off" required><button class="btn primary">Try it</button></div></form>`)
     + card('Tried repos', table(['Repository', 'State', ''], rows, 'Nothing is being tried.'))

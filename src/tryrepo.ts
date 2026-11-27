@@ -12,7 +12,7 @@ import { join, sep } from 'node:path';
 import { ctx } from './context.ts';
 import { HttpError } from './teams.ts';
 import { detect, type RunPlan } from './detect.ts';
-import { answers, archive, download, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
+import { answers, archive, download, githubApi, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
 import { stopEgress } from './egress.ts';
 import type { Trial } from './types.ts';
 
@@ -35,7 +35,7 @@ export function parseRepoUrl(input: string): RepoRef {
 interface GitHubFacts { branch: string; licence: string | null; description: string | null; }
 
 async function readRepo(ref: RepoRef): Promise<GitHubFacts> {
-  const repo = await fetch(`https://api.github.com/repos/${ref.owner}/${ref.repo}`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'coolimac', 'x-github-api-version': '2022-11-28' }, signal: AbortSignal.timeout(15000) })
+  const repo = await fetch(`${githubApi()}/repos/${ref.owner}/${ref.repo}`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'coolimac', 'x-github-api-version': '2022-11-28' }, signal: AbortSignal.timeout(15000) })
     .catch(() => { throw new HttpError(502, 'GitHub could not be reached.'); });
   if (repo.status === 404) throw new HttpError(404, 'GitHub has no public repository at that address.');
   if (repo.status === 403 || repo.status === 429) throw new HttpError(429, 'GitHub is limiting how often this Mac may ask. Try again in a while.');
