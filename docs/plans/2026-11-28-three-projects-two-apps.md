@@ -42,6 +42,11 @@ Faults these found, none of which the session's own example projects had shown:
 6. A Go repository with two programs had the wrong one built.
 7. pnpm stopped with an error over unapproved build scripts.
 8. Styles that packages carry inside them were dropped in the tab; the page ran unstyled. Found only by looking at the picture.
+9. Go leaves read-only folders in a trial; Remove and quitting left half-deleted trial folders behind (four were found in the Mac app's folder). Removal now makes them writable first, in both apps.
+10. A fault of the session's own: adding "Put it online" broke the web page's Remove button (it carried no trial id, and the page answered "Not found."). Found when the real-repository check was made to press Remove; fixed.
+11. A repository that insists on its own port (podinfo, 9898) fails when another copy holds it. Both apps now say so in plain words.
+
+Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in both apps (N3rson/Solar-System-3D: the tab run was replaced by a sealed run that reads Running); Remove in both apps, with the trial folder count going to 0 (stefanprodan/podinfo in both; N3rson/Solar-System-3D in the web app).
 
 ## Not done, and unchecked
 
@@ -50,5 +55,5 @@ Faults these found, none of which the session's own example projects had shown:
 - Five repositories is a small sample. Vue and Svelte projects in the tab are untested on real repositories. `import.meta.glob`, Tailwind and Vite plugins are not supported in the tab; such projects go to the Mac lane or report a problem.
 - Compiler's other two ways of running (short-lived containers, sleeping pens) use Docker and are left out: Docker on a Mac needs a Linux machine.
 - GitTube's catalog and videos are not in either app.
-- A page run in the tab or on the Mac is served on its own port. A hostile page there could still send requests to the web app on port 8389 with the owner's cookie (same host, different port). Not examined.
+- **A tried page acting on the web app with the owner's sign-in.** Examined on 28 November against the running app: every changing request under `/ui/` is refused without a special header (a request without it got 403 "Missing UI header."), and a page on another port asking leave to send that header is refused (403, no permission headers), so a browser will not send it. The terminal uses the same requests, not WebSockets (read in `src/web.ts` and `ui/app.ts`). Not examined: every reading (GET) address for side effects, and the sign-in and sign-out addresses.
 - The tab server has no automated test of its own; it was exercised only by the real repositories above.
