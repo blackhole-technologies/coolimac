@@ -159,6 +159,41 @@ async function projectsPage(): Promise<void> {
 }
 
 // Try a repo (sealed-engine plan, step E): paste a GitHub address, see it run in the engine machine, remove it when done.
+// ---------- the editor (Monaco, as in compiler): colouring and the usual editing keys, in place of a plain text box
+
+let monacoLoading: Promise<any> | null = null;
+function loadMonaco(): Promise<any> {
+  monacoLoading ??= new Promise((done, fail) => {
+    const script = document.createElement('script');
+    script.src = '/assets/monaco/vs/loader.js';
+    script.onload = () => { const w = window as any; w.require.config({ paths: { vs: '/assets/monaco/vs' } }); w.require(['vs/editor/editor.main'], () => done(w.monaco), fail); };
+    script.onerror = () => fail(new Error('The editor could not be loaded.'));
+    document.head.appendChild(script);
+  });
+  return monacoLoading;
+}
+const EDITOR_LANGUAGE: Record<string, string> = { js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', go: 'go', rs: 'rust', swift: 'swift', c: 'c', h: 'c', cpp: 'cpp', rb: 'ruby', pl: 'perl', php: 'php', sh: 'shell', java: 'java', lua: 'lua', html: 'html', css: 'css', scss: 'scss', json: 'json', md: 'markdown', yml: 'yaml', yaml: 'yaml', toml: 'ini', xml: 'xml', vue: 'html', svelte: 'html', sql: 'sql', bash: 'shell', cplusplus: 'cpp', deno: 'typescript', bun: 'typescript', python: 'python', javascript: 'javascript', typescript: 'typescript', rust: 'rust', ruby: 'ruby', perl: 'perl' };
+/**
+ * Puts the editor where a text box is. The text box stays underneath, kept in step, so everything that reads its
+ * value goes on working; if the editor cannot be loaded the text box is simply left as it is.
+ */
+async function richEditor(area: HTMLTextAreaElement, kind: string, height = 380): Promise<{ set: (text: string, kind: string) => void }> {
+  const plain = { set: (text: string) => { area.value = text; } };
+  try {
+    const monaco = await loadMonaco();
+    const holder = document.createElement('div');
+    holder.style.cssText = `height:${height}px;border:1px solid var(--border, #8884);border-radius:6px;overflow:hidden`;
+    holder.dataset.editor = area.name || area.dataset.fileText !== undefined ? (area.name || 'file') : 'file';
+    area.style.display = 'none';
+    area.after(holder);
+    const editor = monaco.editor.create(holder, { value: area.value, language: EDITOR_LANGUAGE[kind] ?? 'plaintext', automaticLayout: true, minimap: { enabled: false }, fontSize: 13, scrollBeyondLastLine: false, theme: matchMedia('(prefers-color-scheme: dark)').matches || document.documentElement.dataset.theme === 'dark' ? 'vs-dark' : 'vs' });
+    editor.onDidChangeModelContent(() => { area.value = editor.getValue(); });
+    (holder as any).editor = editor;
+    cleanup.push(() => editor.dispose());
+    return { set: (text: string, next: string) => { monaco.editor.setModelLanguage(editor.getModel(), EDITOR_LANGUAGE[next] ?? 'plaintext'); editor.setValue(text); area.value = text; } };
+  } catch { return plain; }
+}
+
 /** Put it online: the repository becomes an application on a server of the person's own, built and kept up there. */
 async function putOnline(t: { repo: string; branch: string; directory: string; stack: string | null }): Promise<void> {
   const [servers, projects] = await Promise.all([api('GET', '/servers'), api('GET', '/projects')]);
@@ -199,7 +234,8 @@ async function tryPage(): Promise<void> {
   const codeForm = $('#code') as HTMLFormElement;
   const codeArea = codeForm.querySelector('textarea')!;
   // Changing the language swaps in its starter, unless the code has been changed from the last starter.
-  codeForm.querySelector('select')!.addEventListener('change', (e) => { const next = langs.find((l) => l.id === (e.target as HTMLSelectElement).value); if (next && langs.some((l) => l.sample === codeArea.value)) codeArea.value = next.sample; });
+  const codeEditor = await richEditor(codeArea, langs[0]?.id ?? 'txt', 260);
+  codeForm.querySelector('select')!.addEventListener('change', (e) => { const next = langs.find((l) => l.id === (e.target as HTMLSelectElement).value); if (next) codeEditor.set(langs.some((l) => l.sample === codeArea.value) ? next.sample : codeArea.value, next.id === 'cpp' ? 'cpp' : next.id); });
   codeForm.addEventListener('submit', (e) => {
     e.preventDefault();
     const out = codeForm.querySelector<HTMLElement>('[data-code-out]')!;
@@ -233,9 +269,10 @@ async function tryPage(): Promise<void> {
     const uuid = b.dataset.editFiles!;
     const files: string[] = await ui('GET', `/trials/${uuid}/files`);
     for (const c of cleanup.splice(0)) c();
-    $('[data-session]').innerHTML = `<div class="card"><div class="head"><h2>Files</h2><span class="dim">${esc(b.dataset.name ?? '')}: ${files.length} text files. ${b.dataset.tab ? 'It runs in the browser tab, so a change shows when its page is reloaded.' : 'A running program has to be stopped and woken (or tried again) to pick up a change.'}</span></div><div class="row" style="gap:12px;align-items:stretch"><select data-file-list size="18" class="mono" style="width:320px;flex:none">${files.map((f) => `<option>${esc(f)}</option>`).join('')}</select><div class="stack" style="flex:1"><textarea data-file-text class="mono" rows="18" spellcheck="false" style="width:100%" placeholder="Choose a file."></textarea><div class="row" style="gap:8px"><button class="btn primary" data-file-save disabled>Save</button><span class="dim" data-file-note></span></div></div></div></div>`;
+    $('[data-session]').innerHTML = `<div class="card"><div class="head"><h2>Files</h2><span class="dim">${esc(b.dataset.name ?? '')}: ${files.length} text files. ${b.dataset.tab ? 'It runs in the browser tab, so a change shows when its page is reloaded.' : 'A running program has to be stopped and woken (or tried again) to pick up a change.'}</span></div><div class="row" style="gap:12px;align-items:stretch"><select data-file-list size="18" class="mono" style="width:320px;flex:none;height:460px">${files.map((f) => `<option>${esc(f)}</option>`).join('')}</select><div class="stack" style="flex:1"><textarea data-file-text class="mono" rows="18" spellcheck="false" style="width:100%" placeholder="Choose a file."></textarea><div class="row" style="gap:8px"><button class="btn primary" data-file-save disabled>Save</button><span class="dim" data-file-note></span></div></div></div></div>`;
     const list = $('[data-file-list]') as HTMLSelectElement; const area = $('[data-file-text]') as HTMLTextAreaElement; const save = $('[data-file-save]') as HTMLButtonElement; const note = $('[data-file-note]');
-    list.addEventListener('change', () => void act(async () => { const f = await ui('POST', `/trials/${uuid}/file/read`, { path: list.value }); area.value = f.content; save.disabled = false; note.textContent = f.path; }));
+    const fileEditor = await richEditor(area, 'txt', 420);
+    list.addEventListener('change', () => void act(async () => { const f = await ui('POST', `/trials/${uuid}/file/read`, { path: list.value }); fileEditor.set(f.content, list.value.split('.').pop() ?? ''); save.disabled = false; note.textContent = f.path; }));
     save.addEventListener('click', () => void act(async () => { const r = await ui('POST', `/trials/${uuid}/file/write`, { path: list.value, content: area.value }); note.textContent = `Saved ${r.path} (${r.bytes} bytes).`; }));
     $('[data-session]').scrollIntoView();
   });

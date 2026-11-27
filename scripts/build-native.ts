@@ -44,6 +44,27 @@ writeFileSync(join(tab, 'package.json'), '{"type":"module","private":true}\n');
 cpSync(join(project, 'node_modules', 'esbuild'), join(tab, 'node_modules', 'esbuild'), { recursive: true, dereference: true });
 cpSync(join(project, 'node_modules', '@esbuild', 'darwin-arm64'), join(tab, 'node_modules', '@esbuild', 'darwin-arm64'), { recursive: true, dereference: true });
 
+// The Monaco editor (the editor the owner's compiler project uses) for the app's Files and Write code windows:
+// its files, and one small page that hosts it and talks to the app.
+const monaco = join(app, 'Contents', 'Resources', 'monaco');
+cpSync(join(project, 'node_modules', 'monaco-editor', 'min', 'vs'), join(monaco, 'vs'), { recursive: true });
+writeFileSync(join(monaco, 'index.html'), `<!doctype html><html><head><meta charset="utf-8"><style>html,body,#e{margin:0;height:100%;overflow:hidden}</style></head><body><div id="e"></div>
+<script src="vs/loader.js"></script><script>
+let editor = null, pending = null, quiet = false;
+function setText(text, language) {
+  if (!editor) { pending = [text, language]; return; }
+  quiet = true; monaco.editor.setModelLanguage(editor.getModel(), language || 'plaintext'); if (editor.getValue() !== text) editor.setValue(text); quiet = false;
+}
+require.config({ paths: { vs: 'vs' } });
+require(['vs/editor/editor.main'], () => {
+  editor = monaco.editor.create(document.getElementById('e'), { value: '', language: 'plaintext', automaticLayout: true, minimap: { enabled: false }, fontSize: 13, scrollBeyondLastLine: false, theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'vs-dark' : 'vs' });
+  editor.onDidChangeModelContent(() => { if (!quiet) webkit.messageHandlers.changed.postMessage(editor.getValue()); });
+  if (pending) setText(pending[0], pending[1]);
+  webkit.messageHandlers.changed.postMessage('\\u0000ready');
+});
+</script></body></html>
+`);
+
 // Signed for this Mac only ("ad hoc"), which is what lets macOS run it from here.
 run('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', app]);
 console.log(`Built ${app}`);

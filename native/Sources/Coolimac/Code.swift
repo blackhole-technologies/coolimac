@@ -155,8 +155,7 @@ struct CodeSheet: View {
                 else { Button("Run") { if let language { store.runCode(language, code) } }.keyboardShortcut(.return, modifiers: .command).accessibilityLabel("Run the code").accessibilityIdentifier("code-run") }
                 Button("Close") { CodeWindow.close() }.accessibilityIdentifier("code-close")
             }
-            TextEditor(text: $code)
-                .font(.system(.body, design: .monospaced))
+            CodeEditor(text: $code, language: language.map { $0.id == "bash" ? "shell" : ($0.id == "deno" || $0.id == "bun") ? "typescript" : $0.id } ?? "plaintext")
                 .frame(minHeight: 200)
                 .border(Color.secondary.opacity(0.3))
                 .accessibilityLabel("Code").accessibilityIdentifier("code-editor")

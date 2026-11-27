@@ -63,6 +63,10 @@ function asset(path: string): { body: string | Buffer; type: string } | null {
   } else if (/^\/assets\/[\w-]+\.css$/.test(path) && path !== "/assets/xterm.css") {
     const file = `${ROOT}ui/${path.slice(8)}`;
     if (existsSync(file)) out = { body: readFileSync(file, 'utf8'), type: 'text/css; charset=utf-8' };
+  } else if (/^\/assets\/monaco\/vs\/[\w./-]+\.(js|css|ttf)$/.test(path) && !path.includes('..')) {
+    // The Monaco editor (the editor the owner's compiler project uses), served from this app's own copy.
+    const file = `${ROOT}node_modules/monaco-editor/min/${path.slice('/assets/monaco/'.length)}`;
+    if (existsSync(file)) out = { body: readFileSync(file), type: path.endsWith('.css') ? 'text/css; charset=utf-8' : path.endsWith('.ttf') ? 'font/ttf' : 'text/javascript; charset=utf-8' };
   } else if (path === '/assets/xterm.js') {
     out = { body: readFileSync(`${ROOT}node_modules/@xterm/xterm/lib/xterm.js`), type: 'text/javascript; charset=utf-8' };
   } else if (path === '/assets/xterm.css') {

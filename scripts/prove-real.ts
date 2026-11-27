@@ -16,6 +16,19 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const shots = join(root, 'docs', 'proof');
 mkdirSync(shots, { recursive: true });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Puts text into an editor on the page through the editor's own interface (typing would trigger its auto-indent). */
+const setEditor = (p: Page, selector: string, text: string): Promise<void> => p.evaluate(([sel, value]) => {
+  const area = document.querySelector(sel!) as HTMLTextAreaElement;
+  const editor = (area.nextElementSibling as unknown as { editor?: { setValue: (v: string) => void } } | null)?.editor;
+  if (editor) editor.setValue(value!); else { area.value = value!; }
+}, [selector, text]);
+/** What the editor on the page looks like: whether Monaco is there and how many colours its text is drawn in. */
+const editorLook = (p: Page, selector: string): Promise<string> => p.evaluate((sel) => {
+  const holder = (document.querySelector(sel) as HTMLElement).nextElementSibling as HTMLElement | null;
+  if (!holder?.querySelector('.monaco-editor')) return 'a plain text box';
+  const colours = new Set([...holder.querySelectorAll('.view-line span span')].map((e) => getComputedStyle(e).color));
+  return `the Monaco editor, its text drawn in ${colours.size} colours`;
+}, selector);
 
 const env = { ...process.env, COOLIFY_DATA: mkdtempSync(join(tmpdir(), 'coolimac real ')) } as NodeJS.ProcessEnv;
 delete env.PORT; delete env.COOLIFY_ENGINE; delete env.COOLIMAC_GITHUB_API; delete env.COOLIMAC_GITHUB_DOWNLOADS;
@@ -112,7 +125,10 @@ try {
       await page.selectOption('[data-file-list]', html);
       await page.waitForFunction(() => (document.querySelector('[data-file-text]') as HTMLTextAreaElement).value.length > 0);
       const before = await page.inputValue('[data-file-text]');
-      await page.fill('[data-file-text]', before.replace(/<title>[^<]*<\/title>/, '<title>Changed in Coolimac</title>'));
+      await sleep(1500);
+      console.log(`   the file opens in: ${await editorLook(page, '[data-file-text]')}`);
+      await page.screenshot({ path: join(shots, 'real-files-editor.png') });
+      await setEditor(page, '[data-file-text]', before.replace(/<title>[^<]*<\/title>/, '<title>Changed in Coolimac</title>'));
       await page.locator('[data-file-save]').click();
       await sleep(1500);
       const href = await page.locator('a', { hasText: 'Open' }).first().getAttribute('href');
@@ -145,7 +161,8 @@ try {
       console.log(`   ${lang} starter, run from the page: ${out.replace(/\s+/g, ' ').slice(0, 120)}`);
     }
     await page.selectOption('#code select', 'python');
-    await page.fill('#code textarea', 'import os\nprint(sum(range(1, 101)))\ntry:\n    print(os.listdir(os.path.expanduser("~")))\nexcept Exception as e:\n    print("home folder:", type(e).__name__)');
+    console.log(`   the code box is: ${await editorLook(page, '#code textarea')}`);
+    await setEditor(page, '#code textarea', 'import os\nprint(sum(range(1, 101)))\ntry:\n    print(os.listdir(os.path.expanduser("~")))\nexcept Exception as e:\n    print("home folder:", type(e).__name__)');
     await page.locator('#code button.primary').click();
     let typed = '';
     for (let i = 0; i < 60; i++) { await sleep(1000); typed = ((await page.textContent('[data-code-out]')) ?? '').trim(); if (typed && typed !== 'Running.') break; }

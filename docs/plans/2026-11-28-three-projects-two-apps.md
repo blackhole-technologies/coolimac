@@ -18,6 +18,7 @@
 | J13 | From compiler's editor, kept plain: the files of a tried repository can be read, changed and saved in the app (many files, one at a time, in a text box) | done, both apps | 2026-11-28 |
 | J14 | From GitTube: the start command can be changed. A program that needs an argument or a settings file is started with a command of the person's own and shown as a page | done, both apps | 2026-11-28 |
 | J15 | From GitTube: Shorts (kept, marked, played upright), the newest uploads of the project's own channel (its public feed, when a search result comes from a channel that GitTube's rule says is the project's own), and the person's notes on videos | done, both apps | 2026-11-28 |
+| J16 | From compiler: the Monaco editor (colouring, the usual editing keys) in the files editor and in "Write code", from the app's own copy of it | done, both apps | 2026-11-28 |
 | J12 | From compiler: write code and run it, in the languages this Mac has (13 here), once, inside the seal, with the limits | done, both apps | 2026-11-28 |
 | J9 | From compiler's sleeping pens, without Docker: a running program nobody has a connection to for 20 minutes is stopped; its files are kept; Wake starts it again | done, both apps | 2026-11-28 |
 | J10 | From compiler's single runs, without Docker: one command run once inside the seal, with a time limit (10 minutes) and the memory limit | done, both apps | 2026-11-28 |
@@ -94,6 +95,8 @@ Both files editors have a test that they list only the project's own text files 
 
 | Shorts | louislam/uptime-kuma: three Shorts listed; one pressed and played in an upright player, 270 by 480 (picture looked at: `real-short-player.png`) | the same repository: three Shorts in the app's catalog file; one played in an upright player window, 360 by 672 (picture looked at: `real-native-short-player.png`) |
 
+| Monaco | N3rson/Solar-System-3D: the file opened in Monaco, its text in 9 colours (counted in the page; picture looked at: `real-files-editor.png`); the title change saved and was served; code ran from the Monaco code box. Text was put in through the editor's own interface, not typed | "Write code": picture looked at (`real-native-code-editor.png`); a line typed with the keyboard ran and printed 42. Files window: a title typed with the keyboard was saved and served by the running page (picture looked at: `real-native-files-editor.png`) |
+
 Sleeping is judged by whether anything holds a connection to the program's port, looked at every 5 seconds; a visit shorter than that between looks can be missed. With the real 20-minute setting it was not waited out.
 
 ## Not done, and unchecked
@@ -101,7 +104,8 @@ Sleeping is judged by whether anything holds a connection to the program's port,
 - **No deployment to a real server.** There is no server to deploy to from this session. "Put it online" was checked as far as: the page says what is needed when no server exists (WebKit), and with a server the application is created from the repository's address (`test/api.test.ts`). Building and starting it on a server was not run.
 - The Mac app's "Put it online…" was pressed once: Safari opened the web app at the hand-over address. The web app was at the owner's sign-in screen, so the form after signing in was not seen.
 - Five repositories is a small sample. Vue and Svelte projects in the tab are untested on real repositories. `import.meta.glob`, Tailwind and Vite plugins are not supported in the tab; such projects go to the Mac lane or report a problem.
-- Compiler's containers themselves are left out, because Docker on a Mac needs a Linux machine. What they are for is done with the seal instead (J9, J10). Of its 110 languages, the ones this Mac has tools for are offered (J12); the rest would need its Docker images. Its Monaco editor (colouring, completion) and its pens' databases are not in either app: the files editor and "Write code" are plain text boxes.
-- GitTube's AI judge of videos, its daily picks and its feeds page are not in either app. The search asks YouTube's results page directly, as GitTube's plain read does; if YouTube changes that page, no videos are found and nothing else breaks (not tested).
+- Compiler's containers themselves are left out, because Docker on a Mac needs a Linux machine. What they are for is done with the seal instead (J9, J10). Of its 110 languages, the ones this Mac has tools for are offered (J12); the rest would need its Docker images. Its pens' databases are not in either app.
+- GitTube's AI judge of videos, its daily picks and its feeds page are not in either app.
+- The web page's file list had collapsed to one row once Monaco was beside it; it was given a fixed height. That fix was not looked at again in a picture. The search asks YouTube's results page directly, as GitTube's plain read does; if YouTube changes that page, no videos are found and nothing else breaks (not tested).
 - **A tried page acting on the web app with the owner's sign-in.** Examined on 28 November against the running app: every changing request under `/ui/` is refused without a special header (a request without it got 403 "Missing UI header."), and a page on another port asking leave to send that header is refused (403, no permission headers), so a browser will not send it. The terminal uses the same requests, not WebSockets (read in `src/web.ts` and `ui/app.ts`). Not examined: every reading (GET) address for side effects, and the sign-in and sign-out addresses.
 - The tab server has no automated test of its own; it was exercised only by the real repositories above.

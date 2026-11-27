@@ -93,8 +93,7 @@ struct FilesView: View {
                 .frame(minWidth: 220, idealWidth: 280, maxWidth: 380)
                 .accessibilityIdentifier("files-list")
             VStack(alignment: .leading, spacing: 8) {
-                TextEditor(text: $text)
-                    .font(.system(.body, design: .monospaced))
+                CodeEditor(text: $text, language: EditorLanguage.of(file: chosen ?? ""))
                     .border(Color.secondary.opacity(0.3))
                     .accessibilityLabel("File").accessibilityIdentifier("files-editor")
                 HStack {
