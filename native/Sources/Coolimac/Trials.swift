@@ -183,6 +183,7 @@ final class TrialStore: ObservableObject {
         let last = lastLines(id)
         update(id) {
             if code == 0 { $0.state = .ready; $0.note = "It ran and finished without opening a page, which is what a command-line tool does. Type a command to run it again. \(last)" }
+            else if code != nil, String(($0.output).suffix(6000)).range(of: "address already in use|EADDRINUSE", options: [.regularExpression, .caseInsensitive]) != nil { $0.state = .failed; $0.note = "It insists on a port of its own, and something else on this Mac is already using that port (often another copy of the same repository). Stop the other one and try again. It printed: \(last)" }
             else if let code { $0.state = .failed; $0.note = "It stopped while installing or starting (exit code \(code)). The last thing it printed: \(last)" }
             else { $0.state = .failed; $0.note = "It did not open a page within thirty minutes." }
         }

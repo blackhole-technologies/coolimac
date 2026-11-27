@@ -149,6 +149,8 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
   live.delete(trial.id);
   const last = lastLines(started.log);
   if (exited === 0) setTrial(trial.id, { state: 'ready', note: `It ran and finished without opening a page, which is what a command-line tool does. Open its terminal to run it again.${last ? ` It ended with: ${last}` : ''}` });
+  // A program that ignores the port it is given and finds its own port taken says so in its own words.
+  else if (exited !== undefined && /address already in use|EADDRINUSE/i.test((() => { try { return readFileSync(started.log, 'utf8').slice(-6000); } catch { return ''; } })())) setTrial(trial.id, { state: 'failed', note: `It insists on a port of its own, and something else on this Mac is already using that port (often another copy of the same repository). Stop the other one and try again. It printed: ${last}` });
   else if (exited !== undefined) setTrial(trial.id, { state: 'failed', note: `It stopped while installing or starting (exit code ${exited}).${last ? ` The last thing it printed: ${last}` : ''}` });
   else setTrial(trial.id, { state: 'failed', note: 'It did not open a page within thirty minutes.' });
 }

@@ -74,6 +74,10 @@ try {
     await online.click();
     await page.waitForSelector('.modal');
     console.log(`   "Put it online" with no server added says: ${((await page.textContent('.modal')) ?? '').replace(/\s+/g, ' ').trim().slice(0, 260)}`);
+    // The address the Mac app hands a repository over with.
+    await page.goto(base + '/?online=rodrigozr/ProjectForecaster&branch=master&dir=/&stack=node');
+    await page.waitForSelector('.modal');
+    console.log(`   opened at the Mac app's hand-over address, the page says: ${((await page.textContent('.modal')) ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)} (address bar now ${page.url().replace(base, '')})`);
     console.log(`   the menu now offers: ${(await page.locator('.sidebar a, nav a').allTextContents()).map((t) => t.trim()).filter(Boolean).join(', ').slice(0, 300)}`);
   }
 } finally {
