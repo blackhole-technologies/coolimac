@@ -49,12 +49,15 @@ enum Main {
             } else { print(ProjectFiles.list(project).joined(separator: "\n")) }
             exit(0)
         }
+        // Says, for each title given, whether the app would leave it out as made for another system than the Mac.
+        if let i = args.firstIndex(of: "--other-system") { for t in args[(i + 1)...] { print("\(Catalog.forOtherSystem(t) ? "left out" : "kept"): \(t)") }; exit(0) }
         // Prints today's picks and the size of the feed from the app's own catalog, through the code the Videos
         // window calls, so the rules can be checked without the window.
         if args.contains("--picks") {
             let catalog = Catalog.load()
             let picks = Picks.today(catalog)
             print("feed: \(Picks.feed(catalog).count) videos from \(catalog.filter { !$0.videos.isEmpty }.count) repositories")
+            if args.contains("--all") { for v in Picks.feed(catalog) { print("feed: \(v.repo) | \(v.video.title)") } }
             for p in picks { print("pick: \(p.repo) | \(p.video.short == true ? "Short" : "video") | \(p.video.from ?? "") | \(p.video.title)") }
             exit(0)
         }

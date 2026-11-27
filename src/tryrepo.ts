@@ -16,7 +16,7 @@ import { detect, type RunPlan } from './detect.ts';
 import { answers, archive, download, githubApi, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
 import { stopEgress } from './egress.ts';
 import { spawnSync } from 'node:child_process';
-import { findVideos, remember } from './catalog.ts';
+import { findVideos, forThisMac, remember } from './catalog.ts';
 import type { Trial } from './types.ts';
 
 // ---------- the address
@@ -361,7 +361,7 @@ export async function wakeTrial(teamId: number, uuid: string, command?: string):
 
 export function trialsOf(teamId: number): Array<Trial & { application_path: string | null; status: string | null; output: boolean; terminal: boolean; files: boolean }> {
   return ctx().store.all('trials').filter((t) => t.team_id === teamId).sort((a, b) => b.id - a.id)
-    .map((t) => ({ ...t, application_path: null, status: null, output: !!t.stack && t.stack !== 'page', terminal: !!t.stack && t.stack !== 'page' && t.state !== 'building' && t.state !== 'cannot', files: !!t.stack && t.state !== 'building' && t.state !== 'cannot' }));
+    .map((t) => ({ ...t, videos: t.videos ? forThisMac(teamId, t.videos) : t.videos, application_path: null, status: null, output: !!t.stack && t.stack !== 'page', terminal: !!t.stack && t.stack !== 'page' && t.state !== 'building' && t.state !== 'cannot', files: !!t.stack && t.state !== 'building' && t.state !== 'cannot' }));
 }
 
 function owned(teamId: number, uuid: string): Trial {

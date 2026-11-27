@@ -2,7 +2,8 @@
 // turned out to be and how the last try ended, so it can be tried again without finding its address. And videos:
 // the YouTube videos a repository's own README points to, each checked with YouTube's oEmbed address (which needs
 // no key, as GitTube's apps/server/src/videos/youtube.ts does) so only ones that exist and can be played are shown.
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { ctx } from './context.ts';
 import type { Trial } from './types.ts';
@@ -14,6 +15,35 @@ export interface CatalogEntry {
   stack: string | null; kind: string | null; why: string | null; last_state: string; last_note: string | null; times: number; tried_at: string; videos: Video[];
   /** The person's own notes on its videos, by video id (GitTube's video notes). */
   notes?: Record<string, string>;
+}
+
+// ---------- made for this Mac (the owner's rule of 2026-11-28: the product is for the Mac; what is made for another
+// system is filtered out, and can be looked at later through a setting in the web app)
+
+const MAC = /\b(mac|macos|mac os|osx|os x|macbook|apple silicon|homebrew|brew)\b/i;
+const OTHER = /\b(windows|win ?1[01]|win32|win64|powershell|wsl2?|linux|ubuntu|debian|fedora|centos|arch linux|linux mint|raspberry pi|raspbian|android|termux|chromebook|proxmox|synology|unraid|truenas|steam deck)\b|\.exe\b/i;
+/**
+ * Whether a video is made for another system than the Mac: its title names Windows, Linux, Android or the like and
+ * does not name the Mac. "No Linux needed" does not count as naming Linux.
+ */
+export function forOtherSystem(title: string): boolean {
+  const said = title.replace(/\b(?:no|without|not)\b(?:\s+[\w.]+){0,3}/gi, ' ');
+  return OTHER.test(said) && !MAC.test(title);
+}
+const settingsFile = (): string => join(ctx().dataDir, 'video-settings.json');
+/** Whether this team has asked to see videos made for other systems too. Off unless switched on. */
+export function showsOtherSystems(teamId: number): boolean {
+  try { return (JSON.parse(readFileSync(settingsFile(), 'utf8')) as Record<string, boolean>)[String(teamId)] === true; } catch { return false; }
+}
+export function setShowsOtherSystems(teamId: number, on: boolean): void {
+  let all: Record<string, boolean> = {};
+  try { all = JSON.parse(readFileSync(settingsFile(), 'utf8')) as Record<string, boolean>; } catch { /* none yet */ }
+  all[String(teamId)] = on;
+  writeFileSync(settingsFile(), JSON.stringify(all));
+}
+/** A list of videos as this team should see it: without the ones made for other systems, unless asked for. */
+export function forThisMac<T extends { title: string }>(teamId: number, videos: T[]): T[] {
+  return showsOtherSystems(teamId) ? videos : videos.filter((v) => !forOtherSystem(v.title));
 }
 
 const file = (): string => join(ctx().dataDir, 'catalog.json');
@@ -31,7 +61,7 @@ export function remember(t: Trial, started = false): void {
   Object.assign(e, { branch: t.branch, description: t.description ?? e.description, licence: t.licence ?? e.licence, stack: t.stack ?? e.stack, kind: t.kind ?? e.kind, why: t.why ?? e.why, last_state: t.state, last_note: t.note, videos: t.videos?.length ? t.videos : e.videos });
   save(all);
 }
-export function catalogOf(teamId: number): CatalogEntry[] { return load().filter((e) => e.team_id === teamId).sort((a, b) => b.tried_at.localeCompare(a.tried_at)); }
+export function catalogOf(teamId: number): CatalogEntry[] { return load().filter((e) => e.team_id === teamId).sort((a, b) => b.tried_at.localeCompare(a.tried_at)).map((e) => ({ ...e, videos: forThisMac(teamId, e.videos) })); }
 /** Keeps (or, with empty text, drops) the person's note on one of a repository's videos. */
 export function setNote(teamId: number, key: string, videoId: string, text: string): void {
   const all = load();
@@ -147,6 +177,35 @@ export async function searchVideos(repo: Subject, results = 'https://www.youtube
   } catch { return []; }
 }
 
+/**
+ * The AI judge, as GitTube asks Claude Code (its claude-json.ts): which of the found videos are really about this
+ * repository. It is off unless COOLIMAC_AI_JUDGE=1, because each use spends the owner's Claude usage. Videos the
+ * README itself names are never asked about. If Claude cannot be asked, the list is kept as the rules left it.
+ */
+export async function aiJudge(repo: Subject, videos: Video[], claude = process.env.COOLIMAC_CLAUDE ?? 'claude'): Promise<Video[]> {
+  const asked = videos.filter((v) => v.from !== 'readme');
+  if (!asked.length) return videos;
+  const schema = { type: 'object', properties: { about: { type: 'array', items: { type: 'string' }, description: 'The ids of the videos that are about this repository' } }, required: ['about'] };
+  const prompt = `A GitHub repository: ${repo.owner}/${repo.name}. Its description: ${repo.description ?? '(none)'}.\n\nThese YouTube videos were found by searching for its name. Say which of them are about THIS repository or the software it holds, and not about something else that merely shares its name or subject. Answer only with their ids.\n\n${asked.map((v) => `${v.id} | ${v.title} | channel: ${v.author}${v.short ? ' | a Short' : ''}`).join('\n')}`;
+  const folder = join(ctx().dataDir, 'judge');
+  mkdirSync(folder, { recursive: true });
+  try {
+    const out = await new Promise<string>((done, fail) => {
+      const child = spawn(claude, ['-p', '--output-format', 'json', '--json-schema', JSON.stringify(schema), '--tools', '', '--setting-sources', 'user', '--no-session-persistence'], { cwd: folder, stdio: ['pipe', 'pipe', 'ignore'] });
+      let text = '';
+      const timer = setTimeout(() => { child.kill('SIGKILL'); fail(new Error('timeout')); }, 180000);
+      child.stdout.on('data', (b: Buffer) => { text += b.toString(); });
+      child.on('error', fail);
+      child.on('exit', (code) => { clearTimeout(timer); if (code === 0) done(text); else fail(new Error(`claude ended with ${code}`)); });
+      child.stdin.end(prompt);
+    });
+    const answer = JSON.parse(out) as { is_error?: boolean; structured_output?: { about?: unknown }; result?: unknown };
+    const about = answer.structured_output?.about ?? (typeof answer.result === 'string' ? (JSON.parse(answer.result.slice(answer.result.indexOf('{'), answer.result.lastIndexOf('}') + 1)) as { about?: unknown }).about : undefined);
+    if (answer.is_error || !Array.isArray(about)) return videos;
+    return videos.filter((v) => v.from === 'readme' || about.includes(v.id));
+  } catch { return videos; }
+}
+
 /** The videos among them that exist and can be played, with their real titles, as YouTube's oEmbed answers. */
 export async function findVideos(dir: string, repo?: Subject, oembed = 'https://www.youtube.com/oembed'): Promise<Video[]> {
   const found: Video[] = [];
@@ -160,7 +219,7 @@ export async function findVideos(dir: string, repo?: Subject, oembed = 'https://
       if (j.title) found.push({ id, title: j.title, author: j.author_name ?? '', ...(short ? { short: true } : {}), from });
     } catch { /* YouTube could not be reached: no videos are shown */ }
   }
-  return found;
+  return repo && process.env.COOLIMAC_AI_JUDGE === '1' ? aiJudge(repo, found) : found;
 }
 
 // ---------- the videos page: every video of every repository tried, and a few picked for today (GitTube's feeds

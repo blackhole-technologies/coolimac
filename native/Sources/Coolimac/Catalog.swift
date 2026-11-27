@@ -31,11 +31,24 @@ struct CatalogEntry: Codable, Identifiable {
 enum Catalog {
     static var file: URL { Engine.trialsRoot.deletingLastPathComponent().appendingPathComponent("catalog.json") }
 
+    /// Whether a video is made for another system than the Mac: its title names Windows, Linux, Android or the like
+    /// and does not name the Mac. "No Linux needed" does not count as naming Linux. (The same rule as the web
+    /// app's `forOtherSystem`. This app is for the Mac only, so such videos are never shown and there is no setting.)
+    static func forOtherSystem(_ title: String) -> Bool {
+        let said = title.replacingOccurrences(of: "\\b(?:no|without|not)\\b(?:\\s+[\\w.]+){0,3}", with: " ", options: [.regularExpression, .caseInsensitive])
+        let other = "\\b(windows|win ?1[01]|win32|win64|powershell|wsl2?|linux|ubuntu|debian|fedora|centos|arch linux|linux mint|raspberry pi|raspbian|android|termux|chromebook|proxmox|synology|unraid|truenas|steam deck)\\b|\\.exe\\b"
+        let mac = "\\b(mac|macos|mac os|osx|os x|macbook|apple silicon|homebrew|brew)\\b"
+        return said.range(of: other, options: [.regularExpression, .caseInsensitive]) != nil && title.range(of: mac, options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
     static func load() -> [CatalogEntry] {
         guard let data = try? Data(contentsOf: file) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([CatalogEntry].self, from: data)) ?? []
+        var entries = (try? decoder.decode([CatalogEntry].self, from: data)) ?? []
+        // Videos kept before the Mac-only rule are dropped as the catalog is read.
+        for i in entries.indices { entries[i].videos.removeAll { forOtherSystem($0.title) } }
+        return entries
     }
 
     static func save(_ entries: [CatalogEntry]) {
@@ -178,6 +191,7 @@ enum Catalog {
             request.timeoutInterval = 8
             guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let title = json["title"] as? String else { continue }
+            if forOtherSystem(title) { continue }  // made for another system than the Mac
             found.append(Video(id: id, title: title, author: json["author_name"] as? String ?? "", short: short ? true : nil, from: from))
         }
         return found

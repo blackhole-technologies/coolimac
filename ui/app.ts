@@ -197,15 +197,17 @@ async function richEditor(area: HTMLTextAreaElement, kind: string, height = 380)
 
 /** The videos page: a few picked for today, and every video of every repository tried, with a player. */
 async function videosPage(): Promise<void> {
-  const v: { picks: any[]; all: any[] } = await ui('GET', '/videos');
+  const v: { picks: any[]; all: any[]; other_systems: boolean } = await ui('GET', '/videos');
   const FROM: Record<string, string> = { readme: 'named in its README', search: 'found by search', channel: 'from its own channel' };
   const tile = (x: any): string => `<button type="button" data-play="${esc(x.id)}" data-short="${x.short ? '1' : ''}" style="display:flex;flex-direction:column;gap:6px;text-align:left;background:none;border:0;color:inherit;cursor:pointer;padding:0;width:200px"><img src="https://i.ytimg.com/vi/${esc(x.id)}/mqdefault.jpg" alt="" width="200" height="112" style="border-radius:6px"><span style="display:block">${esc(x.title)}</span><span class="dim">${esc(x.repo)}${x.short ? ' · Short' : ''}${x.from ? ` · ${esc(FROM[x.from] ?? x.from)}` : ''}</span></button>`;
   const grid = (list: any[], none: string): string => (list.length ? `<div style="display:flex;flex-wrap:wrap;gap:18px">${list.map(tile).join('')}</div>` : `<p class="dim" style="margin:0">${none}</p>`);
   const repos = [...new Set(v.all.map((x) => x.repo))];
   shell({ title: 'Videos', content:
     '<div data-player style="max-width:860px;margin:0 auto 16px"></div>'
+    + card('Settings', `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-other-systems ${v.other_systems ? 'checked' : ''}> Also show videos made for other systems (Windows, Linux, Android). They are left out unless this is on, because Coolimac is for the Mac.</label>`)
     + card("Today's picks", '<p class="dim" style="margin:0 0 12px">Chosen once a day from the videos of the repositories you have tried: up to ten videos and eight Shorts, at most three from one repository, and nothing picked in the last thirty days while there is something else.</p>' + grid(v.picks, 'Nothing to pick from yet. Try a repository first; its videos are found while it is set up.'))
     + repos.map((r) => card(r, grid(v.all.filter((x) => x.repo === r), ''))).join('') });
+  $('[data-other-systems]').addEventListener('change', (e) => void act(() => ui('POST', '/videos/settings', { other_systems: (e.target as HTMLInputElement).checked })).then(() => render()));
   for (const p of app.querySelectorAll<HTMLElement>('[data-play]')) p.addEventListener('click', () => {
     $('[data-player]').innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${esc(p.dataset.play!)}?autoplay=1" title="Video" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen style="${p.dataset.short ? 'height:520px;aspect-ratio:9/16;display:block;margin:0 auto' : 'width:100%;aspect-ratio:16/9'};border:0;border-radius:8px"></iframe>`;
     $('[data-player]').scrollIntoView();

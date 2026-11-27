@@ -222,3 +222,11 @@ test('native app: the files editor lists only the project\'s own text files and 
   assert.match(swift(['--files', project, 'way-out/evil.txt', 'x']), /refused/);
   assert.equal(existsSync(join(base, 'outside', 'evil.txt')), false);
 });
+
+test('native app: videos made for another system than the Mac are left out, by the same rule as the web app', { skip: !built && 'the native app is not built' }, async () => {
+  const { forOtherSystem } = await import('../src/catalog.ts');
+  const titles = ['How to Install and Set Up yt-dlp on Windows (2026)', 'Download and install the .exe', 'Lazygit on Ubuntu 24.04', 'Uptime Kuma on a Raspberry Pi', 'Run it in Termux on Android', 'Setup with PowerShell and WSL2', 'Rebase Magic With Lazygit', 'Install on Windows, Mac and Linux', 'yt-dlp on macOS with Homebrew', 'How to Deploy Uptime Kuma from GitHub in 40 Seconds (No Docker or Linux Needed!)', 'Works without Windows at all', 'Stained glass windowsill tutorial'];
+  const said = swift(['--other-system', ...titles]).trim().split('\n');
+  assert.deepEqual(said, titles.map((t) => `${forOtherSystem(t) ? 'left out' : 'kept'}: ${t}`));
+  assert.equal(said.filter((l) => l.startsWith('left out')).length, 6);
+});

@@ -83,3 +83,39 @@ test('videos: a result is about a repository only when it names it with its owne
   assert.equal(aboutRepo(v('Solar System 3D Animation in CSS'), { ...repo, description: null }), false, 'a Short is judged without the description');
   assert.equal(aboutRepo(v('OmniRoute setup in five minutes'), { owner: 'cheaper-inference', name: 'OmniRoute', description: null }), true, 'a made-up name is enough');
 });
+
+test('videos: the AI judge keeps what Claude says is about the repository and everything the README names; if Claude cannot be asked, nothing is dropped', async () => {
+  const { writeFileSync, chmodSync } = await import('node:fs');
+  const { aiJudge } = await import('../src/catalog.ts');
+  const repo = { owner: 'N3rson', name: 'Solar-System-3D', description: 'A 3D solar system' };
+  const videos = [
+    { id: 'aaaaaaaaaa1', title: 'From the README', author: 'x', from: 'readme' as const },
+    { id: 'bbbbbbbbbb2', title: 'Solar-System-3D walkthrough', author: 'N3rson', from: 'search' as const },
+    { id: 'cccccccccc3', title: 'Solar System 3D simulation on Python 3', author: 'someone else', from: 'search' as const },
+  ];
+  // A stand-in for the claude program: it reads the question and answers in the shape `claude -p --output-format json` prints.
+  const fake = join(ctx().dataDir, 'fake-claude.sh');
+  writeFileSync(fake, '#!/bin/sh\ncat > "$(dirname "$0")/asked.txt"\necho \'{"is_error":false,"structured_output":{"about":["bbbbbbbbbb2"]}}\'\n'); chmodSync(fake, 0o755);
+  assert.deepEqual((await aiJudge(repo, videos, fake)).map((v) => v.id), ['aaaaaaaaaa1', 'bbbbbbbbbb2']);
+  const { readFileSync } = await import('node:fs');
+  const asked = readFileSync(join(ctx().dataDir, 'asked.txt'), 'utf8');
+  assert.ok(asked.includes('N3rson/Solar-System-3D') && asked.includes('cccccccccc3') && !asked.includes('aaaaaaaaaa1'), 'the README\'s own video is not asked about');
+  assert.equal((await aiJudge(repo, videos, join(ctx().dataDir, 'no-such-program'))).length, 3);
+});
+
+test('videos made for another system than the Mac are left out, unless the team has asked to see them', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const { forOtherSystem, catalogOf, feedOf, setShowsOtherSystems } = await import('../src/catalog.ts');
+  const other = ['How to Install and Set Up yt-dlp on Windows (2026)', 'Download and install the .exe', 'Lazygit on Ubuntu 24.04', 'Uptime Kuma on a Raspberry Pi', 'Run it in Termux on Android', 'Setup with PowerShell and WSL2'];
+  const fine = ['Rebase Magic With Lazygit', 'Install on Windows, Mac and Linux', 'yt-dlp on macOS with Homebrew', 'How to Deploy Uptime Kuma from GitHub in 40 Seconds (No Docker or Linux Needed!)', 'Works without Windows at all', 'Stained glass windowsill tutorial'];
+  for (const t of other) assert.equal(forOtherSystem(t), true, t);
+  for (const t of fine) assert.equal(forOtherSystem(t), false, t);
+  const team = ctx().store.all('teams')[0]!;
+  writeFileSync(join(ctx().dataDir, 'catalog.json'), JSON.stringify([{ key: 'k', team_id: team.id, repo: 'yt-dlp/yt-dlp', branch: 'master', directory: '/', description: null, licence: null, stack: null, kind: null, why: null, last_state: 'ready', last_note: null, times: 1, tried_at: '2026-11-28T00:00:00.000Z',
+    videos: [{ id: 'aaaaaaaaaa1', title: other[0], author: 'a' }, { id: 'bbbbbbbbbb2', title: fine[2], author: 'a' }] }]));
+  assert.deepEqual(catalogOf(team.id)[0]!.videos.map((v) => v.id), ['bbbbbbbbbb2']);
+  assert.deepEqual(feedOf(team.id).map((v) => v.id), ['bbbbbbbbbb2']);
+  setShowsOtherSystems(team.id, true);
+  assert.deepEqual(catalogOf(team.id)[0]!.videos.map((v) => v.id), ['aaaaaaaaaa1', 'bbbbbbbbbb2']);
+  setShowsOtherSystems(team.id, false);
+});

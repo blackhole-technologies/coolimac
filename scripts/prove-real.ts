@@ -91,6 +91,12 @@ try {
     console.log(`   the Videos page shows: ${cards.join('; ')}`);
     const picks = page.locator('.card', { hasText: "Today's picks" }).locator('[data-play]');
     console.log(`   today's picks: ${(await picks.allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim().slice(0, 70)).join(' || ').slice(0, 700)}`);
+    const titles = async (): Promise<string[]> => (await page.locator('[data-play] span span:first-child, [data-play] > span:nth-of-type(1)').allTextContents()).map((t) => t.trim());
+    const hidden = await titles();
+    await page.locator('[data-other-systems]').check(); await sleep(2500); await page.waitForSelector('[data-other-systems]', { state: 'attached' });
+    const shown = await titles();
+    console.log(`   with the setting off the page lists ${hidden.length} videos, ${hidden.filter((t) => /windows|linux|android|ubuntu/i.test(t)).length} of them naming Windows, Linux or Android; with it on, ${shown.length}, of which: ${shown.filter((t) => !hidden.includes(t)).map((t) => t.slice(0, 60)).join(' || ').slice(0, 400)}`);
+    await page.locator('[data-other-systems]').uncheck(); await sleep(2000);
     if (await picks.count()) { await picks.first().click(); await sleep(6000); const box = await page.locator('[data-player] iframe').boundingBox(); console.log(`   pressing the first pick opens a player ${Math.round(box?.width ?? 0)} by ${Math.round(box?.height ?? 0)}`); await page.screenshot({ path: join(shots, 'real-videos-page.png') }); }
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   }
