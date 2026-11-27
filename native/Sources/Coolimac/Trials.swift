@@ -53,6 +53,10 @@ final class TrialStore: ObservableObject {
     /// Folders left by a run of the app that did not close properly (a crash, a forced quit) are removed at start:
     /// nothing in the list refers to them any more.
     init() {
+        // Nothing is running when the app starts, whatever the catalog was last told.
+        var changed = false
+        for i in catalog.indices where catalog[i].lastState == TrialState.running.rawValue || catalog[i].lastState == TrialState.working.rawValue { catalog[i].lastState = TrialState.stopped.rawValue; changed = true }
+        if changed { Catalog.save(catalog) }
         // Done off to the side, so a large leftover does not hold up the window. New trials get new names.
         let left = (try? FileManager.default.contentsOfDirectory(atPath: Engine.trialsRoot.path)) ?? []
         Task.detached { for name in left { Engine.removeFolder(of: name) } }
