@@ -45,8 +45,8 @@ child.stdout.on('data', (b: Buffer) => {
     opened = true;
     const url = m[1]!.endsWith('/') ? m[1]! : `${m[1]}/`;
     void waitHealthy(url).then((ok) => {
-      if (!ok) { console.error(`Coolify did not report healthy at ${url}api/health.`); return; }
-      console.log(`Coolify is ready at ${url}`);
+      if (!ok) { console.error(`Coolimac did not report healthy at ${url}api/health.`); return; }
+      console.log(`Coolimac is ready at ${url}`);
       if (!noOpen) execFile('/usr/bin/open', ['-a', 'Safari', url], (err) => { if (err) console.error(`Could not open Safari: ${err.message}. Open ${url} yourself.`); });
     });
   }

@@ -9,3 +9,5 @@ coverage/
 .state/
 .reapp/
 *.tsbuildinfo
+native/.build/
+native/build/

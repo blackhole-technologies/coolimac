@@ -21,6 +21,8 @@ const ENGINE_START = 'mount -o remount,rw /proc/sys && MTU=$(cat /sys/class/net/
 
 export function engineName(): string { return process.env.COOLIFY_ENGINE_NAME ?? 'coolify-macos-engine'; }
 export function engineUri(): string { return `container://${engineName()}`; }
+/** The Linux machine is off unless it is asked for: the app runs repos directly on this Mac (native.ts). COOLIFY_ENGINE=machine turns it on. */
+export function machineEnabled(): boolean { return process.env.COOLIFY_ENGINE === 'machine'; }
 /** Sealed (the default): internal network plus the relay. COOLIFY_ENGINE_NETWORK=open puts the machine on the tool's default network instead. */
 export function engineSealed(): boolean { return process.env.COOLIFY_ENGINE_NETWORK !== 'open'; }
 function networkName(): string { return engineSealed() ? `${engineName()}-net` : 'default'; }

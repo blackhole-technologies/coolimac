@@ -7,7 +7,8 @@ import { startLoops, stopLoops } from './src/status.ts';
 import { registerRootUser } from './src/teams.ts';
 import { localhostServer, validateServer } from './src/servers.ts';
 import { startDoors, stopDoors } from './src/doors.ts';
-import { startSealWatch } from './src/machine.ts';
+import { machineEnabled, startSealWatch } from './src/machine.ts';
+import { settleTrialsAtStart, stopAllTrials } from './src/tryrepo.ts';
 import { stopRelay } from './src/relay.ts';
 
 const dataDir = process.env.COOLIFY_DATA ?? defaultDataDir();
@@ -24,14 +25,17 @@ app.listen(port, host, () => {
     registerRootUser(process.env.COOLIFY_ROOT_NAME ?? 'Owner', process.env.COOLIFY_ROOT_EMAIL, process.env.COOLIFY_ROOT_PASSWORD);
   }
   // Bring the engine machine up in the background; the UI answers meanwhile and the server page shows the result.
-  void validateServer(localhostServer()).then((v) => { console.log(`Engine: ${v.logs.replace(/\n/g, ' ')}`); startDoors(localhostServer); startSealWatch(); });
+  settleTrialsAtStart();
+  if (machineEnabled()) void validateServer(localhostServer()).then((v) => { console.log(`Engine: ${v.logs.replace(/\n/g, ' ')}`); startDoors(localhostServer); startSealWatch(); });
+  else console.log('No Linux machine: repos run directly on this Mac, sealed by macOS.');
   if (process.env.COOLIFY_NO_LOOPS !== '1') startLoops();
-  console.log(`Coolify for macOS listening on http://${host}:${actual}/ (data: ${dataDir})`);
+  console.log(`Coolimac listening on http://${host}:${actual}/ (data: ${dataDir})`);
 });
 
 function shutdown(): void {
   stopLoops();
   stopDoors();
+  stopAllTrials();
   stopRelay();
   app.close();
   try { ctx().store.close(); } catch { /* not booted */ }

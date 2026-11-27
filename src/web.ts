@@ -17,8 +17,8 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
-import { removeTrial, startTrial, trialsOf } from './tryrepo.ts';
-import { engineSealed } from './machine.ts';
+import { removeTrial, startTrial, trialOutput, trialsOf } from './tryrepo.ts';
+import { engineSealed, machineEnabled } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
 import { wideListeners } from './exposure.ts';
 import { isLocalVisitor, mayOpenTerminal } from './terminals.ts';
@@ -76,7 +76,7 @@ function asset(path: string): { body: string | Buffer; type: string } | null {
 }
 
 const INDEX = (): string => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Coolify</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/assets/app.css"><link rel="stylesheet" href="/assets/xterm.css">
+<title>Coolimac</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/assets/app.css"><link rel="stylesheet" href="/assets/xterm.css">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch(e){}</script>
 </head><body><div id="app"></div><div id="toasts" aria-live="polite"></div><script src="/assets/xterm.js"></script><script src="/assets/xterm-fit.js"></script><script type="module" src="/assets/app.ts"></script></body></html>`;
 
@@ -115,7 +115,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   const { store } = ctx();
   const body = method === 'GET' ? {} : await readBody(req);
   if (path === '/register' && method === 'POST') {
-    if (!isLocalVisitor(req.socket.remoteAddress, req.headers)) throw new HttpError(403, 'The first account can only be created from a browser on the Mac that runs Coolify.');
+    if (!isLocalVisitor(req.socket.remoteAddress, req.headers)) throw new HttpError(403, 'The first account can only be created from a browser on the Mac that runs Coolimac.');
     const u = registerRootUser(String(body.name ?? ''), String(body.email ?? ''), String(body.password ?? ''));
     startSession(res, u.id);
     return send(res, 201, { ok: true });
@@ -144,7 +144,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   }
   if (path === '/me') {
     const inst = store.all('instance_settings')[0]!;
-    return send(res, 200, { user: { id: user.id, name: user.name, email: user.email }, team: store.get('teams', teamId), role, teams: teamsOf(user.id).map((t) => ({ ...t, role: roleIn(t.id, user.id) })), instance_admin: isInstanceAdmin(user.id), version: VERSION, settings: { is_api_enabled: inst.is_api_enabled, instance_name: inst.instance_name } });
+    return send(res, 200, { machine: machineEnabled(), user: { id: user.id, name: user.name, email: user.email }, team: store.get('teams', teamId), role, teams: teamsOf(user.id).map((t) => ({ ...t, role: roleIn(t.id, user.id) })), instance_admin: isInstanceAdmin(user.id), version: VERSION, settings: { is_api_enabled: inst.is_api_enabled, instance_name: inst.instance_name } });
   }
   if (path === '/teams' && method === 'POST') { const t = createTeam(String(body.name ?? 'Team'), (body.description as string) ?? null, user); store.update('users', user.id, { current_team_id: t.id }); return send(res, 201, t); }
   if (path === '/teams/switch' && method === 'POST') {
@@ -211,6 +211,8 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   if (path === '/notifications/test' && method === 'POST') { requireRole('admin'); return send(res, 200, await testNotification(teamId)); }
   if (path === '/trials' && method === 'GET') return send(res, 200, trialsOf(teamId));
   if (path === '/trials' && method === 'POST') { requireRole('admin'); return send(res, 201, await startTrial(teamId, String(body.url ?? ''))); }
+  const outMatch = /^\/trials\/([\w-]+)\/output$/.exec(path);
+  if (outMatch && method === 'GET') return send(res, 200, trialOutput(teamId, outMatch[1]!));
   const trialMatch = /^\/trials\/([\w-]+)$/.exec(path);
   if (trialMatch && method === 'DELETE') { requireRole('admin'); await removeTrial(teamId, trialMatch[1]!); return send(res, 200, { ok: true }); }
   if (path === '/doors') return send(res, 200, doorList());

@@ -1,19 +1,16 @@
-// Try a repo (sealed-engine plan, step E): paste a public GitHub address, the way to run it is chosen by rule,
-// it is deployed in the engine machine, and it is removed again when the person is done.
+// Try a repo: paste a public GitHub address and it runs directly on this Mac, with no machine under it.
+// A plain web page is served as its files. A Node project runs as a Mac program sealed by macOS (native.ts).
+// Anything that needs Docker is turned away with the reason, because Docker needs a Linux machine.
 //
-// The repository is never cloned on the Mac. This file asks GitHub's interface for the default branch and the
-// names of the files at the top of the repository, and nothing else; the clone and the build happen in the machine.
+// This file asks GitHub's interface for the default branch, the licence and the names of the files at the top of
+// the repository, then downloads the files. Nothing of the repository is run outside the seal.
+import type { Server as HttpServer } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ctx } from './context.ts';
 import { HttpError } from './teams.ts';
-import { createProject } from './projects.ts';
-import { appContainers, createApplication, deleteApplication, deployApplication, updateApplication } from './applications.ts';
-import { upsertEnv } from './envvars.ts';
-import { localhostServer, isFunctionalAfterRecheck } from './servers.ts';
-import { startProxy } from './proxy.ts';
-import { q, run } from './shell.ts';
-import { doorList, syncDoors } from './doors.ts';
-import { FINAL_STATUSES } from './queue.ts';
-import type { Application, BuildPack, Trial } from './types.ts';
+import { answers, chooseNativePlan, download, lastLines, nativeDir, removeNativeDir, servePage, startNode, stopRun, type NativeRun } from './native.ts';
+import type { BuildPack, Trial } from './types.ts';
 
 export const TRIAL_PROJECT = 'Tried repos';
 
@@ -82,164 +79,108 @@ async function readRepo(ref: RepoRef): Promise<GitHubFacts> {
   return { defaultBranch: branch, files: entries.filter((e) => e.type === 'file').map((e) => e.name), licence: facts.license?.spdx_id ?? null, description: facts.description };
 }
 
-async function readDockerfilePort(ref: RepoRef, branch: string): Promise<number | null> {
-  const dir = ref.directory === '/' ? '' : ref.directory;
-  try {
-    const r = await fetch(`https://raw.githubusercontent.com/${ref.owner}/${ref.repo}/${encodeURIComponent(branch)}${dir}/Dockerfile`, { signal: AbortSignal.timeout(15000) });
-    return r.ok ? exposedPort((await r.text()).slice(0, 200000)) : null;
-  } catch { return null; }
-}
-
 // ---------- trying
 
-function trialProject(teamId: number) {
-  const { store } = ctx();
-  const existing = store.all('projects').find((p) => p.team_id === teamId && p.name === TRIAL_PROJECT) ?? createProject(teamId, TRIAL_PROJECT, 'Repositories being tried. Remove one when you are done with it.');
-  const environment = store.all('environments').find((e) => e.project_id === existing.id)!;
-  return { project: existing, environment };
-}
+/** What is running for each trial in this process: a page's file server or a sealed program. */
+const live = new Map<number, { server?: HttpServer; run?: NativeRun }>();
 
 function setTrial(id: number, patch: Partial<Trial>): void {
   if (ctx().store.get('trials', id)) ctx().store.update('trials', id, patch);
 }
 
-/** Starts a trial: reads the repository's facts, chooses the plan, creates the application and queues its deployment. */
+/** Starts a trial: reads the repository's facts, chooses how to run it, downloads it and starts it. */
 export async function startTrial(teamId: number, input: string): Promise<Trial> {
   const { store } = ctx();
   const ref = parseRepoUrl(input);
-  const server = localhostServer();
-  if (server.team_id !== teamId) throw new HttpError(403, 'Repositories are tried on this Mac\'s engine machine, which belongs to another team.');
   const facts = await readRepo(ref);
   const full = `${ref.owner}/${ref.repo}`;
-  const base = { team_id: teamId, repo: full, branch: facts.defaultBranch, directory: ref.directory, licence: facts.licence, description: facts.description };
-  const plan = choosePlan(facts.files);
-  if ('cannot' in plan) return store.insert('trials', { ...base, application_id: null, pack: null, why: null, state: 'cannot', note: plan.cannot, urls: [] });
-  if (!(await isFunctionalAfterRecheck(server))) throw new HttpError(503, 'The engine machine is not ready. Open the localhost server page and validate it.');
-  const port = plan.pack === 'dockerfile' ? (await readDockerfilePort(ref, facts.defaultBranch)) ?? 80 : plan.port;
-  const { environment } = trialProject(teamId);
-  const destination = store.all('destinations').find((d) => d.server_id === server.id)!;
-  let app = createApplication(environment, destination, {
-    source_type: 'public', name: full, git_repository: `https://github.com/${full}`, git_branch: facts.defaultBranch,
-    build_pack: plan.pack, base_directory: ref.directory, ports_exposes: String(port ?? 80),
-    ...(plan.composeFile ? { docker_compose_location: plan.composeFile } : {}),
-    ...(plan.pack === 'static' ? { publish_directory: '/' } : {}),
-  });
-  if (plan.pack !== 'dockercompose') app = updateApplication(app, { fqdn: `http://${ref.repo.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'app'}-${app.uuid.slice(0, 8)}.127.0.0.1.sslip.io` });
-  if (plan.pack === 'railpack') upsertEnv('application', app.id, { key: 'PORT', value: '3000' });
-  const trial = store.insert('trials', { ...base, application_id: app.id, pack: plan.pack, why: plan.why, state: 'building', note: null, urls: [] });
-  const queued = deployApplication(app, {});
-  void settle(trial.id, app.id, 'deployment_uuid' in queued ? queued.deployment_uuid : null, true).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
+  const base = { team_id: teamId, repo: full, branch: facts.defaultBranch, directory: ref.directory, licence: facts.licence, description: facts.description, application_id: null };
+  const plan = chooseNativePlan(facts.files);
+  if ('cannot' in plan) return store.insert('trials', { ...base, pack: null, why: null, state: 'cannot', note: plan.cannot, urls: [] });
+  const trial = store.insert('trials', { ...base, pack: plan.kind === 'page' ? 'static' : 'railpack', why: plan.why, state: 'building', note: 'Downloading.', urls: [] });
+  void run(trial, ref.owner, ref.repo, plan.kind).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
   return trial;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const CANDIDATE_PORTS = [3000, 8080, 80, 8000, 5000, 5173, 4321, 4000, 8888, 9000, 3001, 8501, 7860];
 
-/** The ports of `candidates` on which the container accepts a TCP connection, asked from the machine. */
-async function listeningPorts(app: Application, container: string, candidates: number[]): Promise<number[]> {
-  const server = localhostServer();
-  const ip = (await run(server, `docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' ${q(container)}`, { timeoutMs: 15000 })).stdout.trim().split(/\s+/)[0];
-  if (!ip || !/^[\d.]+$/.test(ip)) return [];
-  const r = await run(server, `for p in ${candidates.join(' ')}; do nc -z -w 1 ${ip} $p 2>/dev/null && echo $p; done; true`, { timeoutMs: 60000 });
-  void app;
-  return r.stdout.split('\n').map(Number).filter((n) => n > 0);
-}
-
-async function imagePorts(container: string): Promise<number[]> {
-  const r = await run(localhostServer(), `docker inspect --format '{{range $p, $_ := .Config.ExposedPorts}}{{$p}} {{end}}' ${q(container)}`, { timeoutMs: 15000 });
-  return r.stdout.split(/\s+/).map((p) => Number(p.replace('/tcp', ''))).filter((n) => n > 0 && n < 65536);
-}
-
-/** Follows a trial's deployment to its end and works out where the app answers; redeploys once when it listens on another port than the one first assumed. */
-async function settle(trialId: number, appId: number, deploymentUuid: string | null, mayRetry: boolean): Promise<void> {
-  const { store } = ctx();
-  const server = localhostServer();
-  if (!deploymentUuid) { setTrial(trialId, { state: 'failed', note: 'The deployment could not be queued.' }); return; }
-  for (;;) {
-    const d = store.all('deployments').find((x) => x.deployment_uuid === deploymentUuid);
-    if (!store.get('trials', trialId) || !d) return; // removed meanwhile
-    if (FINAL_STATUSES.includes(d.status)) {
-      if (d.status !== 'finished') { setTrial(trialId, { state: 'failed', note: d.status === 'failed' ? 'It could not be built or started. The deployment log has the reason.' : 'The deployment was cancelled.' }); return; }
-      break;
-    }
-    await sleep(1000);
-  }
-  const app = store.get('applications', appId);
-  if (!app) return;
-  if (app.build_pack === 'dockercompose') {
-    await syncDoors(server).catch(() => undefined);
-    const names = (await appContainers(app)).filter((c) => c.state === 'running').map((c) => c.name);
-    const ports = new Set<number>();
-    for (const name of names) {
-      const r = await run(server, `docker port ${q(name)}`, { timeoutMs: 15000 });
-      for (const m of r.stdout.matchAll(/->\s*(?:0\.0\.0\.0|\[::\]):(\d+)/g)) ports.add(Number(m[1]));
-    }
-    const open = doorList().filter((d) => d.state === 'open' && ports.has(d.port)).map((d) => `http://127.0.0.1:${d.local}/`);
-    if (!names.length) setTrial(trialId, { state: 'failed', note: 'Its containers started and then stopped. The logs have the reason.' });
-    else setTrial(trialId, { state: 'running', urls: open, note: open.length ? null : 'It is running but its compose file publishes no port, so there is no page to open. Its containers have a terminal.' });
+async function run(trial: Trial, owner: string, repo: string, kind: 'page' | 'node'): Promise<void> {
+  const dir = nativeDir(trial.uuid);
+  await download(owner, repo, trial.branch, dir);
+  if (!ctx().store.get('trials', trial.id)) { removeNativeDir(trial.uuid); return; } // removed while downloading
+  const folder = join(dir, 'src', trial.directory === '/' ? '' : trial.directory);
+  if (kind === 'page') {
+    const { server, port } = await servePage(folder);
+    live.set(trial.id, { server });
+    setTrial(trial.id, { state: 'running', note: null, urls: [`http://127.0.0.1:${port}/`] });
     return;
   }
-  // One web container: find the port it really listens on.
-  const assumed = Number(app.ports_exposes.split(',')[0]) || 80;
-  let container = '';
-  let listening: number[] = [];
-  let crashes = 0;
-  for (let i = 0; i < 30; i++) {
-    const all = await appContainers(app);
-    const running = all.filter((c) => c.state === 'running');
-    // The container is set to start again when it stops, so one that cannot stay up shows as restarting.
-    const looping = all.find((c) => c.state === 'restarting' || /^Restarting/.test(c.status));
-    if (looping && ++crashes >= 2) {
-      const code = Number(/^Restarting \((\d+)\)/.exec(looping.status)?.[1] ?? 1);
-      const last = (await run(server, `docker logs --tail 3 ${q(looping.name)} 2>&1`, { timeoutMs: 15000 })).stdout.trim().split('\n').pop()?.slice(0, 200) ?? '';
-      if (code === 0) setTrial(trialId, { state: 'exited', note: `It runs, finishes and is started again, which is what a command-line tool does. Its output shows what it printed${last ? `, ending: ${last}` : '.'}` });
-      else setTrial(trialId, { state: 'failed', note: `It was built but stops as soon as it starts (exit code ${code}).${last ? ` The last thing it printed: ${last}` : ''}` });
-      return;
-    }
-    if (!running.length && i >= 5) break;
-    container = running[0]?.name ?? '';
-    if (container) {
-      const candidates = [...new Set([assumed, ...(await imagePorts(container)), ...CANDIDATE_PORTS])];
-      listening = await listeningPorts(app, container, candidates);
-      if (listening.length) break;
-    }
-    await sleep(2000);
+  setTrial(trial.id, { note: 'Installing and starting, sealed by macOS.' });
+  const started = await startNode(dir, folder);
+  live.set(trial.id, { run: started });
+  let exited: number | null | undefined;
+  started.child.on('exit', (code) => { exited = code; });
+  for (let i = 0; i < 600; i++) {
+    if (!ctx().store.get('trials', trial.id)) { stopRun(started); return; }
+    if (await answers(started.port)) { setTrial(trial.id, { state: 'running', note: null, urls: [`http://127.0.0.1:${started.port}/`] }); watch(trial.id, started); return; }
+    if (exited !== undefined) break;
+    await sleep(1000);
   }
-  if (!container) { setTrial(trialId, { state: 'exited', note: 'It ran and then stopped, which is what a command-line tool does. Its logs show what it printed.' }); return; }
-  if (!listening.length) { setTrial(trialId, { state: 'running', urls: [], note: 'It is running but no web page answers. It may be a command-line tool or a worker: open its terminal.' }); return; }
-  if (!listening.includes(assumed) && mayRetry) {
-    setTrial(trialId, { note: `It listens on port ${listening[0]}, not ${assumed}. Starting it again on the right port.` });
-    const fixed = updateApplication(app, { ports_exposes: String(listening[0]) });
-    const again = deployApplication(fixed, { force: false });
-    return settle(trialId, appId, 'deployment_uuid' in again ? again.deployment_uuid : null, false);
-  }
-  if (server.proxy.type !== 'NONE' && server.proxy.status !== 'running') await startProxy(server).catch(() => undefined);
-  setTrial(trialId, { state: 'running', urls: app.fqdn ? [app.fqdn.split(',')[0]!.trim() + '/'] : [], note: null });
+  stopRun(started);
+  live.delete(trial.id);
+  const last = lastLines(started.log);
+  if (exited === 0) setTrial(trial.id, { state: 'exited', note: `It ran and finished without opening a page, which is what a command-line tool does.${last ? ` It ended with: ${last}` : ''}` });
+  else if (exited !== undefined) setTrial(trial.id, { state: 'failed', note: `It stopped while installing or starting (exit code ${exited}).${last ? ` The last thing it printed: ${last}` : ''}` });
+  else setTrial(trial.id, { state: 'failed', note: 'It did not open a page within ten minutes.' });
 }
 
-export function trialsOf(teamId: number): Array<Trial & { application_path: string | null; status: string | null }> {
-  const { store } = ctx();
-  return store.all('trials').filter((t) => t.team_id === teamId).sort((a, b) => b.id - a.id).map((t) => {
-    const app = t.application_id === null ? undefined : store.get('applications', t.application_id);
-    const env = app ? store.get('environments', app.environment_id) : undefined;
-    const project = env ? store.get('projects', env.project_id) : undefined;
-    return { ...t, application_path: app && env && project ? `/project/${project.uuid}/environment/${env.uuid}/application/${app.uuid}` : null, status: app?.status ?? null };
+/** Marks a running trial as stopped when its program ends by itself. */
+function watch(trialId: number, started: NativeRun): void {
+  started.child.on('exit', (code) => {
+    if (live.get(trialId)?.run !== started) return;
+    live.delete(trialId);
+    setTrial(trialId, { state: 'exited', urls: [], note: `Its program stopped (exit code ${code ?? 'none'}). ${lastLines(started.log)}`.trim() });
   });
 }
 
-/** Removes a trial: its containers, its image, its files in the machine and its records. */
+export function trialsOf(teamId: number): Array<Trial & { application_path: string | null; status: string | null; output: boolean }> {
+  return ctx().store.all('trials').filter((t) => t.team_id === teamId).sort((a, b) => b.id - a.id)
+    .map((t) => ({ ...t, application_path: null, status: null, output: t.pack === 'railpack' }));
+}
+
+/** What a trial's program has printed, for the page's Output link. */
+export function trialOutput(teamId: number, uuid: string): string {
+  const trial = ctx().store.byUuid('trials', uuid);
+  if (!trial || trial.team_id !== teamId) throw new HttpError(404, 'Not found.');
+  try { return readFileSync(join(nativeDir(trial.uuid), 'output.log'), 'utf8').slice(-200000) || '(nothing printed yet)'; } catch { return '(no output)'; }
+}
+
+function stop(trialId: number): void {
+  const l = live.get(trialId);
+  if (!l) return;
+  live.delete(trialId);
+  if (l.run) stopRun(l.run);
+  l.server?.close();
+}
+
+/** Removes a trial: stops it and deletes its folder and its record. */
 export async function removeTrial(teamId: number, uuid: string): Promise<void> {
   const { store } = ctx();
   const trial = store.byUuid('trials', uuid);
   if (!trial || trial.team_id !== teamId) throw new HttpError(404, 'Not found.');
-  const app = trial.application_id === null ? undefined : store.get('applications', trial.application_id);
-  if (app) {
-    const server = localhostServer();
-    // Its own image is `<uuid>:<commit>`; images a compose file builds are `<uuid>-<service>:latest`.
-    const images = (await run(server, "docker images --format '{{.Repository}}:{{.Tag}}'", { timeoutMs: 20000 })).stdout.split('\n').filter((l) => l.startsWith(`${app.uuid}:`) || l.startsWith(`${app.uuid}-`));
-    await deleteApplication(app);
-    if (images.length) await run(server, `docker rmi -f ${images.map((i) => q(i)).join(' ')}`, { timeoutMs: 60000 });
-    await syncDoors(server).catch(() => undefined);
-  }
+  stop(trial.id);
+  removeNativeDir(trial.uuid);
   store.delete('trials', trial.id);
+}
+
+/** Stops everything this process started. Called when the app closes, so no program outlives it. */
+export function stopAllTrials(): void {
+  for (const id of [...live.keys()]) stop(id);
+}
+
+/** At start: a trial left as running or building by an app that has since closed is no longer running. */
+export function settleTrialsAtStart(): void {
+  for (const t of ctx().store.all('trials')) {
+    if (t.state === 'running' || t.state === 'building') setTrial(t.id, { state: 'exited', urls: [], note: 'It stopped when the app was closed. Remove it and try it again.' });
+  }
 }

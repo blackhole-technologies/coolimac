@@ -4,7 +4,7 @@ import { act, ago, api, areaChart, badge, confirmModal, duration, esc, fields, f
 declare const Terminal: any;
 declare const FitAddon: any;
 
-interface Me { user: { id: number; name: string; email: string }; team: { id: number; name: string }; role: string; teams: Array<{ id: number; name: string; role: string; personal_team: boolean }>; instance_admin: boolean; version: string; settings: { is_api_enabled: boolean } }
+interface Me { machine: boolean; user: { id: number; name: string; email: string }; team: { id: number; name: string }; role: string; teams: Array<{ id: number; name: string; role: string; personal_team: boolean }>; instance_admin: boolean; version: string; settings: { is_api_enabled: boolean } }
 let me: Me | null = null;
 let cleanup: Array<() => void> = [];
 let events: EventSource | null = null;
@@ -44,12 +44,16 @@ const MAIN: MenuItem[] = [
   { label: 'Settings', href: '/settings', icon: 'settings', group: 'Configuration' },
 ];
 
-function sidebar(items: MenuItem[], back?: { label: string; href: string }): string {
+/** The screens that only work with the Linux machine (Docker): left out of the menu while it is off. */
+const MACHINE_ONLY = new Set(['/', '/projects', '/servers', '/deployments', '/terminal', '/notifications']);
+
+function sidebar(all: MenuItem[], back?: { label: string; href: string }): string {
+  const items = all === MAIN && me && !me.machine ? all.filter((i) => !MACHINE_ONLY.has(i.href)) : all;
   let group = '';
   const path = location.pathname;
   const active = (href: string) => href === '/' ? path === '/' : (path === href || path.startsWith(href + '/'));
   const best = items.filter((i) => i.href !== '#search' && active(i.href)).sort((a, b) => b.href.length - a.href.length)[0];
-  return `<aside class="sidebar"><div class="logo"><b>Coolify</b><small>v${esc(me?.version)} · macOS</small></div>
+  return `<aside class="sidebar"><div class="logo"><b>Coolimac</b><small>v${esc(me?.version)} · macOS</small></div>
     ${back ? `<a class="nav" href="${esc(back.href)}"><span class="tile">${icon('back')}</span><span>${esc(back.label)}</span></a>` : ''}
     ${items.map((i) => {
       const label = i.group && i.group !== group ? `<div class="navlabel">${esc(i.group)}</div>` : '';
@@ -112,7 +116,7 @@ document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.
 // ---------- auth
 
 async function authPage(register: boolean): Promise<void> {
-  app.innerHTML = `<div class="auth"><div class="card"><div class="head"><h2>${register ? 'Create the root user' : 'Sign in to Coolify'}</h2></div><form class="well stack" id="auth">
+  app.innerHTML = `<div class="auth"><div class="card"><div class="head"><h2>${register ? 'Create the root user' : 'Sign in to Coolimac'}</h2></div><form class="well stack" id="auth">
     ${register ? '<p class="dim" style="margin:0">The first user owns this instance and its root team.</p>' : ''}
     ${fields([...(register ? [{ name: 'name', label: 'Name', value: '' } as Field] : []), { name: 'email', label: 'Email', type: 'email' }, { name: 'password', label: 'Password', type: 'password' }])}
     <button class="btn primary" style="width:100%;justify-content:center">${register ? 'Register' : 'Sign in'}</button></form></div></div>`;
@@ -158,9 +162,9 @@ async function tryPage(): Promise<void> {
   const STATE: Record<string, string> = { building: 'Building', running: 'Running', exited: 'Ran and stopped', failed: 'Failed', cannot: 'Cannot run here' };
   const rows = trials.map((t) => `<tr><td><div><a href="https://github.com/${esc(t.repo)}" target="_blank" rel="noreferrer">${esc(t.repo)}</a>${t.directory !== '/' ? ` <span class="dim mono">${esc(t.directory)}</span>` : ''}</div><div class="dim">${esc(t.why ?? '')}${t.licence ? ` Licence: ${esc(t.licence)}.` : ' No licence was found.'}</div></td>
     <td><div>${esc(STATE[t.state] ?? t.state)}</div>${t.note ? `<div class="dim" style="max-width:420px;white-space:normal">${esc(t.note)}</div>` : ''}</td>
-    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.application_path ? `<a class="btn small" href="${esc(t.application_path)}/deployment">Log</a> <a class="btn small" href="${esc(t.application_path)}/logs">Output</a>` : ''} <button class="btn small danger" data-remove="${esc(t.uuid)}">Remove</button></td></tr>`);
+    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.output ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/output" target="_blank" rel="noreferrer">Output</a>` : ''} <button class="btn small danger" data-remove="${esc(t.uuid)}">Remove</button></td></tr>`);
   shell({ title: 'Try a repo', content:
-    card('Try a repo', `<form id="try" class="stack"><p class="dim" style="margin:0">Paste the address of a public GitHub repository. It is built and run inside the sealed machine, not on this Mac. Respecting its licence is up to you.</p><div class="row" style="gap:8px"><input name="url" placeholder="https://github.com/owner/name" style="flex:1" autocomplete="off" required><button class="btn primary">Try it</button></div></form>`)
+    card('Try a repo', `<form id="try" class="stack"><p class="dim" style="margin:0">Paste the address of a public GitHub repository. It runs directly on this Mac, sealed by macOS so it cannot reach your files. No Docker and no Linux machine is used. Respecting its licence is up to you.</p><div class="row" style="gap:8px"><input name="url" placeholder="https://github.com/owner/name" style="flex:1" autocomplete="off" required><button class="btn primary">Try it</button></div></form>`)
     + card('Tried repos', table(['Repository', 'State', ''], rows, 'Nothing is being tried.')) });
   const f = $('#try') as HTMLFormElement;
   f.addEventListener('submit', (e) => { e.preventDefault(); void act(() => ui('POST', '/trials', formData(f))).then(() => render()); });
@@ -655,7 +659,7 @@ async function render(soft = false): Promise<void> {
     if (!me) {
       const state = await ui('GET', '/state');
       if (state.needs_registration && state.registration_open === false) {
-        app.innerHTML = '<div class="auth"><div class="card"><div class="head"><h2>Coolify is not set up yet</h2></div><div class="well stack"><p style="margin:0">The first account can only be created from a browser on the Mac that runs Coolify.</p></div></div></div>';
+        app.innerHTML = '<div class="auth"><div class="card"><div class="head"><h2>Coolimac is not set up yet</h2></div><div class="well stack"><p style="margin:0">The first account can only be created from a browser on the Mac that runs Coolimac.</p></div></div></div>';
         return;
       }
       if (state.needs_registration) return authPage(true);
@@ -664,6 +668,7 @@ async function render(soft = false): Promise<void> {
       connectEvents();
     }
     const seg = path.split('/').filter(Boolean);
+    if (path === '/' && me && !me.machine) return await tryPage();
     if (path === '/') return await dashboard();
     if (path === '/projects') return await projectsPage();
     if (path === '/try') return await tryPage();
