@@ -55,12 +55,12 @@ function setTrial(id: number, patch: Partial<Trial>): void {
 const alive = (id: number): boolean => ctx().store.get('trials', id) !== undefined;
 
 /** Starts a trial: reads the repository's facts, downloads it, chooses how to run it and starts it. */
-export async function startTrial(teamId: number, input: string): Promise<Trial> {
+export async function startTrial(teamId: number, input: string, onMac = false): Promise<Trial> {
   const ref = parseRepoUrl(input);
   const facts = await readRepo(ref);
   const trial = ctx().store.insert('trials', {
     team_id: teamId, repo: `${ref.owner}/${ref.repo}`, branch: facts.branch, directory: ref.directory, licence: facts.licence, description: facts.description,
-    application_id: null, pack: null, why: null, state: 'building', note: 'Downloading.', urls: [], stack: null, kind: null, tools: [], hint: null,
+    application_id: null, pack: null, why: null, state: 'building', note: 'Downloading.', urls: [], stack: null, kind: null, tools: [], hint: null, on_mac: onMac,
   });
   void run(trial, ref).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
   return trial;
@@ -102,7 +102,7 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
   await download(ref.owner, ref.repo, trial.branch, dir);
   if (!alive(trial.id)) { removeNativeDir(trial.uuid); return; }
   const project = projectOf(trial);
-  const plan = detect(project, installed);
+  const plan = detect(project, installed, !trial.on_mac);
   if ('cannot' in plan) {
     setTrial(trial.id, { state: 'cannot', note: plan.cannot });
     removeNativeDir(trial.uuid);
@@ -112,11 +112,14 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
 
   if (plan.kind === 'page' && !plan.install) return serve(trial, project, plan);
 
-  setTrial(trial.id, { note: plan.kind === 'server' ? 'Installing and starting, sealed by macOS.' : 'Installing, sealed by macOS.' });
-  const started = await startProgram(dir, plan, plan.kind === 'server' ? 'run' : 'install', project);
+  // A server and a project run in the browser tab are both something that answers on a port; the second is the
+  // app's own small server handing the repository's files to the browser.
+  const serves = plan.kind === 'server' || plan.kind === 'tab';
+  setTrial(trial.id, { note: plan.kind === 'tab' ? 'Preparing it for the browser tab. Nothing is installed into it.' : serves ? 'Installing and starting, sealed by macOS.' : 'Installing, sealed by macOS.' });
+  const started = await startProgram(dir, plan, serves ? 'run' : 'install', project);
   live.set(trial.id, { run: started });
 
-  if (plan.kind !== 'server') {
+  if (!serves) {
     const code = await finished(trial.id, started, 1800);
     live.delete(trial.id);
     if (code === null) return;
@@ -135,7 +138,7 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
     if (port === null && i % 3 === 2) for (const p of listeningPorts(started)) if (await answers(p)) { port = p; break; }
     if (port !== null) {
       const wide = listening(started).some((l) => l.wide);
-      setTrial(trial.id, { state: 'running', urls: [`http://127.0.0.1:${port}/`], note: wide ? 'While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that.' : null });
+      setTrial(trial.id, { state: 'running', urls: [`http://127.0.0.1:${port}/`], note: plan.kind === 'tab' ? 'It runs in the browser tab: nothing was installed into it, and none of its code runs on this Mac. If it does not look right, run it on the Mac instead.' : wide ? 'While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that.' : null });
       watch(trial.id, started);
       return;
     }

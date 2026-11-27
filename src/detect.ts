@@ -9,7 +9,8 @@ export type Stack = 'page' | 'node' | 'python' | 'go' | 'rust';
 export interface RunPlan {
   stack: Stack;
   /** page: files are shown as they are. server: a program that opens a page on $PORT. tool: a program you type to. */
-  kind: 'page' | 'server' | 'tool';
+  /** tab: a small front-end project run in the browser tab; nothing is installed into it and none of its code is started on the Mac. */
+  kind: 'page' | 'server' | 'tool' | 'tab';
   why: string;
   /** Shell run once, sealed, in the project's folder. */
   install: string | null;
@@ -36,7 +37,21 @@ const COMPOSE = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-c
 
 interface Pkg { name?: string; scripts?: Record<string, string>; main?: string; bin?: string | Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; }
 
-function detectNode(dir: string, installed: (tool: string) => boolean): RunPlan | null {
+/** What is started for a project that runs in the browser tab: the app's own small server (src/tab/server.ts), sealed. */
+export const TAB_START = 'node "$COOLIMAC_TAB_SERVER" --store "$COOLIMAC_TAB_STORE"';
+// Packages that mean a project needs more than the browser tab can do: a server of its own, a build step with
+// plugins, or a desktop shell.
+const TAB_BLOCK = /^(next|nuxt|astro|@sveltejs\/kit|@remix-run\/.*|@react-router\/dev|express|fastify|koa|hono|electron.*|@electron.*|@tauri-apps\/.*|tailwindcss|@tailwindcss\/.*|postcss|autoprefixer|solid-js|@angular\/.*|vite-plugin-.*|@[^/]+\/vite-plugin-.*|unplugin.*|vitepress|@builder\.io\/qwik.*|@vitejs\/plugin-legacy)$/;
+/** Whether a Node project is a small Vite front-end the browser tab can run as it is. */
+function fitsTab(dir: string, pkg: Pkg & { workspaces?: unknown }, deps: Record<string, string>): boolean {
+  if (!('vite' in deps) || pkg.workspaces) return false;
+  if (Object.keys(deps).some((d) => d !== '@sveltejs/vite-plugin-svelte' && TAB_BLOCK.test(d))) return false;
+  const config = ['vite.config.ts', 'vite.config.js', 'vite.config.mjs', 'vite.config.mts'].map((f) => { try { return readFileSync(join(dir, f), 'utf8'); } catch { return null; } }).find((t) => t !== null) ?? '';
+  const root = /\broot\s*:\s*['"`]([^'"`]+)['"`]/.exec(config)?.[1] ?? '.';
+  return !root.startsWith('/') && !root.includes('..') && isFile(join(dir, root), 'index.html');
+}
+
+function detectNode(dir: string, installed: (tool: string) => boolean, tab: boolean): RunPlan | null {
   const raw = read(dir, 'package.json');
   if (raw === null) return null;
   let pkg: Pkg = {};
@@ -58,6 +73,7 @@ function detectNode(dir: string, installed: (tool: string) => boolean): RunPlan 
   const runWith = (s: string, args: string): string => `${run(s)} ${pm === 'npm' ? '-- ' : ''}${args}`;
   const tools = pm === 'npm' ? ['node'] : ['node', pm];
   const base = { stack: 'node' as const, pageFolders: [], tools, hint: null };
+  if (tab && fitsTab(dir, pkg, deps)) return { ...base, tools: ['node'], kind: 'tab', why: 'A small front-end project (Vite). It runs in the browser tab: its files are prepared as the browser asks for them, nothing is installed into it, and the packages it uses come from one store shared by every repository.', install: null, start: TAB_START };
 
   const body = (s: string): string => scripts[s] ?? '';
   const uses = (name: string, s: string): boolean => new RegExp(`(^|[\\s&|;/])${name}(\\s|$)`).test(body(s)) || name in deps;
@@ -194,13 +210,35 @@ function detectRust(dir: string): RunPlan | NoPlan | null {
  * Chooses how to run the project in `dir`. `installed` says whether a program is on this Mac; a plan never names
  * a program that is not there without saying so in its reason.
  */
-export function detect(dir: string, installed: (tool: string) => boolean): RunPlan | NoPlan {
+/** What a repository says about running itself in a `gittube.json` (GitTube's own file): its commands win over what is worked out. */
+function manifest(dir: string): { install?: string; start?: string } | null {
+  for (const f of ['gittube.json', '.gittube.json']) {
+    try {
+      const m = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Record<string, unknown>;
+      return { ...(typeof m.install === 'string' ? { install: m.install } : {}), ...(typeof m.start === 'string' ? { start: m.start } : {}) };
+    } catch { /* no such file, or not JSON */ }
+  }
+  return null;
+}
+
+/** `tab` false asks for the way that runs on the Mac even when the browser tab would do. */
+export function detect(dir: string, installed: (tool: string) => boolean, tab = true): RunPlan | NoPlan {
+  const said = manifest(dir);
+  if (said?.start) {
+    const worked = detectBy(dir, installed, false);
+    const like = 'cannot' in worked ? { stack: 'node' as const, tools: [] as string[] } : worked;
+    return { stack: like.stack, kind: 'server', why: 'It says how to run itself, in its gittube.json.', install: said.install ?? ('cannot' in worked ? null : worked.install), start: said.start, pageFolders: [], tools: like.tools, hint: null };
+  }
+  return detectBy(dir, installed, tab);
+}
+
+function detectBy(dir: string, installed: (tool: string) => boolean, tab: boolean): RunPlan | NoPlan {
   const need = (plan: RunPlan | NoPlan | null): RunPlan | NoPlan | null => {
     if (!plan || 'cannot' in plan) return plan;
     const missing = plan.tools.find((t) => !installed(t));
     return missing ? { cannot: `It needs ${missing === 'cargo' ? 'Rust' : missing === 'python3' ? 'Python' : missing === 'go' ? 'Go' : missing === 'node' ? 'Node' : missing}, which is not installed on this Mac.` } : plan;
   };
-  const found = need(detectNode(dir, installed)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir)) ?? need(detectRust(dir));
+  const found = need(detectNode(dir, installed, tab)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir)) ?? need(detectRust(dir));
   if (found) return found;
   if (isFile(dir, 'index.html')) return { stack: 'page', kind: 'page', why: 'A plain web page (index.html). Its files are shown as they are.', install: null, start: null, pageFolders: [''], tools: [], hint: null };
   const sub = ['public', 'docs', 'site', 'www', 'dist'].find((d) => isFile(join(dir, d), 'index.html'));

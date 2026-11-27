@@ -45,7 +45,22 @@ enum Detect {
 
     // MARK: Node
 
-    private static func detectNode(_ dir: URL, _ installed: (String) -> Bool) -> Detection? {
+    /// What is started for a project that runs in the browser tab: the app's own small server, sealed.
+    static let tabStart = "node \"$COOLIMAC_TAB_SERVER\" --store \"$COOLIMAC_TAB_STORE\""
+    // Packages that mean a project needs more than the browser tab can do (the same list as src/detect.ts).
+    private static let tabBlock = "^(next|nuxt|astro|@sveltejs/kit|@remix-run/.*|@react-router/dev|express|fastify|koa|hono|electron.*|@electron.*|@tauri-apps/.*|tailwindcss|@tailwindcss/.*|postcss|autoprefixer|solid-js|@angular/.*|vite-plugin-.*|@[^/]+/vite-plugin-.*|unplugin.*|vitepress|@builder\\.io/qwik.*|@vitejs/plugin-legacy)$"
+    /// Whether a Node project is a small Vite front-end the browser tab can run as it is.
+    private static func fitsTab(_ dir: URL, _ pkg: [String: Any], _ deps: [String: Any]) -> Bool {
+        if deps["vite"] == nil || pkg["workspaces"] != nil { return false }
+        if deps.keys.contains(where: { $0 != "@sveltejs/vite-plugin-svelte" && matches(tabBlock, $0) }) { return false }
+        let config = ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts"].compactMap { read(dir, $0) }.first ?? ""
+        var root = "."
+        if let re = try? NSRegularExpression(pattern: "\\broot\\s*:\\s*['\"`]([^'\"`]+)['\"`]"), let m = re.firstMatch(in: config, range: NSRange(config.startIndex..., in: config)), let r = Range(m.range(at: 1), in: config) { root = String(config[r]) }
+        if root.hasPrefix("/") || root.contains("..") { return false }
+        return isFile(dir.appendingPathComponent(root), "index.html")
+    }
+
+    private static func detectNode(_ dir: URL, _ installed: (String) -> Bool, _ tab: Bool) -> Detection? {
         guard let raw = read(dir, "package.json") else { return nil }
         let pkg = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] ?? [:]
         let scripts = pkg["scripts"] as? [String: String] ?? [:]
@@ -65,6 +80,9 @@ enum Detect {
         // npm hands a script only the arguments after `--`; the others pass them straight on.
         let runWith: (String, String) -> String = { "\(run($0)) \(pm == "npm" ? "-- " : "")\($1)" }
         let tools = pm == "npm" ? ["node"] : ["node", pm]
+        if tab && fitsTab(dir, pkg, deps) {
+            return .plan(RunPlan(stack: "node", kind: "tab", why: "A small front-end project (Vite). It runs in the browser tab: its files are prepared as the browser asks for them, nothing is installed into it, and the packages it uses come from one store shared by every repository.", install: nil, start: tabStart, pageFolders: [], tools: ["node"], hint: nil))
+        }
         let body: (String) -> String = { scripts[$0] ?? "" }
         let word: (String, String) -> Bool = { name, s in matches("(^|[\\s&|;/])\(name)(\\s|$)", body(s)) }
         let flags: (String) -> String? = { s in
@@ -224,14 +242,34 @@ enum Detect {
 
     /// Chooses how to run the project in `dir`. `installed` says whether a program is on this Mac; a plan never
     /// names a program that is not there without saying so in its reason.
-    static func detect(_ dir: URL, installed: (String) -> Bool) -> Detection {
+    /// What a repository says about running itself in a `gittube.json` (GitTube's own file).
+    private static func manifest(_ dir: URL) -> (install: String?, start: String?)? {
+        for f in ["gittube.json", ".gittube.json"] {
+            if let raw = read(dir, f), let m = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] { return (m["install"] as? String, m["start"] as? String) }
+        }
+        return nil
+    }
+
+    /// `tab` false asks for the way that runs on the Mac even when the browser tab would do.
+    static func detect(_ dir: URL, installed: (String) -> Bool, tab: Bool = true) -> Detection {
+        if let said = manifest(dir), let start = said.start {
+            let worked = detectBy(dir, installed: installed, tab: false)
+            if case .plan(let p) = worked {
+                return .plan(RunPlan(stack: p.stack, kind: "server", why: "It says how to run itself, in its gittube.json.", install: said.install ?? p.install, start: start, pageFolders: [], tools: p.tools, hint: nil))
+            }
+            return .plan(RunPlan(stack: "node", kind: "server", why: "It says how to run itself, in its gittube.json.", install: said.install, start: start, pageFolders: [], tools: [], hint: nil))
+        }
+        return detectBy(dir, installed: installed, tab: tab)
+    }
+
+    private static func detectBy(_ dir: URL, installed: (String) -> Bool, tab: Bool) -> Detection {
         func need(_ d: Detection?) -> Detection? {
             guard case .plan(let plan)? = d else { return d }
             guard let missing = plan.tools.first(where: { !installed($0) }) else { return d }
             let name = missing == "cargo" ? "Rust" : missing == "python3" ? "Python" : missing == "go" ? "Go" : missing == "node" ? "Node" : missing
             return .cannot("It needs \(name), which is not installed on this Mac.")
         }
-        if let found = need(detectNode(dir, installed)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir)) ?? need(detectRust(dir)) { return found }
+        if let found = need(detectNode(dir, installed, tab)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir)) ?? need(detectRust(dir)) { return found }
         if isFile(dir, "index.html") { return .plan(RunPlan(stack: "page", kind: "page", why: "A plain web page (index.html). Its files are shown as they are.", install: nil, start: nil, pageFolders: [""], tools: [], hint: nil)) }
         if let sub = ["public", "docs", "site", "www", "dist"].first(where: { isFile(dir.appendingPathComponent($0), "index.html") }) {
             return .plan(RunPlan(stack: "page", kind: "page", why: "A plain web page, in its \(sub) folder. Its files are shown as they are.", install: nil, start: nil, pageFolders: [sub], tools: [], hint: nil))

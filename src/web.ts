@@ -221,7 +221,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   }
   if (path === '/notifications/test' && method === 'POST') { requireRole('admin'); return send(res, 200, await testNotification(teamId)); }
   if (path === '/trials' && method === 'GET') return send(res, 200, trialsOf(teamId));
-  if (path === '/trials' && method === 'POST') { requireRole('admin'); return send(res, 201, await startTrial(teamId, String(body.url ?? ''))); }
+  if (path === '/trials' && method === 'POST') { requireRole('admin'); return send(res, 201, await startTrial(teamId, String(body.url ?? ''), body.on_mac === true)); }
   const dlMatch = /^\/trials\/([\w-]+)\/download$/.exec(path);
   if (dlMatch && method === 'GET') {
     const { stream, name } = trialArchive(teamId, dlMatch[1]!);

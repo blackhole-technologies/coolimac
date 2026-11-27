@@ -5,6 +5,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer, type Server as HttpServer } from 'node:http';
 import { connect, createServer as createNetServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
@@ -104,19 +105,19 @@ export function toolFolders(tools: string[]): string[] {
  * `listening` reports when it listens more widely, and the trial says so.
  * Later rules win over earlier ones.
  */
-export function sealProfile(dir: string, proxyPort: number, readable: string[] = toolFolders([])): string {
+export function sealProfile(dir: string, proxyPort: number, readable: string[] = toolFolders([]), writable: string[] = []): string {
   const q = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   // A program walks down from the top of the disk to find itself, so it must be able to see that each folder on
   // the way exists (their names only, never what is in them).
   const ancestors = new Set<string>();
-  for (const start of [dir, ...readable]) for (let p = dirname(start); p !== '/' && p !== '.'; p = dirname(p)) ancestors.add(p);
+  for (const start of [dir, ...readable, ...writable]) for (let p = dirname(start); p !== '/' && p !== '.'; p = dirname(p)) ancestors.add(p);
   return `(version 1)
 (allow default)
 (deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/private/var/tmp") (subpath "/Library/Keychains") (subpath "/private/var/db/dslocal"))
 (allow file-read-metadata ${[...ancestors].map((a) => `(literal ${q(a)})`).join(' ')})
-(allow file-read* (subpath ${q(dir)})${readable.map((r) => ` (subpath ${q(r)})`).join('')})
+(allow file-read* (subpath ${q(dir)})${[...readable, ...writable].map((r) => ` (subpath ${q(r)})`).join('')})
 (deny file-write* (subpath "/"))
-(allow file-write* (subpath ${q(dir)}) (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+(allow file-write* (subpath ${q(dir)})${writable.map((w) => ` (subpath ${q(w)})`).join('')} (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
 (deny mach-lookup)
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.notification_center") (global-name "com.apple.logd") (global-name "com.apple.system.logger") (global-name "com.apple.diagnosticd") (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
 (deny appleevent-send)
@@ -191,12 +192,20 @@ function loopbackHooks(real: string): Record<string, string> {
 
 export interface NativeRun { child: ChildProcess; port: number; log: string; }
 
-function prepare(dir: string, plan: Pick<RunPlan, 'tools'>, proxy: number): { real: string; profile: string } {
+/** The app's own program that serves a project to the browser tab, and what it needs to load. */
+const APP_ROOT = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
+export const tabServer = (): string => join(APP_ROOT, 'src', 'tab', 'server.ts');
+/** The one store of packages shared by every repository run in the browser tab. */
+export function tabStore(): string { const d = join(ctx().dataDir, 'packages'); mkdirSync(d, { recursive: true }); return realpathSync(d); }
+const tabReadable = (): string[] => [join(APP_ROOT, 'src', 'tab'), join(APP_ROOT, 'package.json'), ...['esbuild', '@esbuild', 'es-module-lexer'].map((m) => join(APP_ROOT, 'node_modules', m))];
+
+function prepare(dir: string, plan: Pick<RunPlan, 'tools'> & { kind?: RunPlan['kind'] }, proxy: number): { real: string; profile: string; extra: Record<string, string> } {
   const real = realpathSync(dir);
   for (const d of ['home', 'tmp', 'cache']) mkdirSync(join(real, d), { recursive: true });
   const profile = join(real, 'seal.sb');
-  writeFileSync(profile, sealProfile(real, proxy, toolFolders(plan.tools)));
-  return { real, profile };
+  const tab = plan.kind === 'tab';
+  writeFileSync(profile, sealProfile(real, proxy, [...toolFolders(plan.tools), ...(tab ? tabReadable() : [])], tab ? [tabStore()] : []));
+  return { real, profile, extra: tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {} };
 }
 
 function projectFolder(real: string, folder?: string): string {
@@ -211,7 +220,7 @@ function projectFolder(real: string, folder?: string): string {
  */
 export async function startProgram(dir: string, plan: RunPlan, what: 'install' | 'run', folder?: string): Promise<NativeRun> {
   const proxy = await startEgress();
-  const { real, profile } = prepare(dir, plan, proxy);
+  const { real, profile, extra } = prepare(dir, plan, proxy);
   const src = projectFolder(real, folder);
   const port = await freePort();
   const log = join(real, 'output.log');
@@ -220,7 +229,7 @@ export async function startProgram(dir: string, plan: RunPlan, what: 'install' |
   if (plan.install) steps.push(`echo "[installing]" && ${plan.install}`);
   if (what === 'run' && plan.start) steps.push(`echo "[starting]" && ${plan.start}`);
   if (!steps.length) steps.push('true');
-  const child = spawn('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', steps.join(' && ')], { cwd: src, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...sealedEnv(real, plan.tools, port, proxy), ...loopbackHooks(real) } });
+  const child = spawn('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', steps.join(' && ')], { cwd: src, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...sealedEnv(real, plan.tools, port, proxy), ...loopbackHooks(real), ...extra } });
   const write = (b: Buffer): void => { try { appendFileSync(log, b); } catch { /* folder removed */ } };
   child.stdout!.on('data', write); child.stderr!.on('data', write);
   return { child, port, log };
