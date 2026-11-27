@@ -37,6 +37,9 @@ const COMPOSE = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-c
 
 interface Pkg { name?: string; scripts?: Record<string, string>; main?: string; bin?: string | Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; }
 
+/** npm's install, tried again the way npm did before it was strict about versions when the first try cannot agree on them. */
+export const NPM_INSTALL = 'npm install --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund --legacy-peer-deps';
+
 /** What is started for a project that runs in the browser tab: the app's own small server (src/tab/server.ts), sealed. */
 export const TAB_START = 'node "$COOLIMAC_TAB_SERVER" --store "$COOLIMAC_TAB_STORE"';
 // Packages that mean a project needs more than the browser tab can do: a server of its own, a build step with
@@ -64,16 +67,23 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
   if (has(dir, 'pnpm-lock.yaml') && installed('pnpm')) pm = 'pnpm';
   else if ((has(dir, 'bun.lockb') || has(dir, 'bun.lock')) && installed('bun')) pm = 'bun';
   else if (has(dir, 'yarn.lock') && installed('yarn')) pm = 'yarn';
+  // A repository whose scripts expect yarn or pnpm, on a Mac that has neither: the tool is fetched with npm into
+  // the trial's own folder and used from there (excalidraw's scripts call yarn by name).
+  let borrowed = false;
+  if (pm === 'npm') { const lock = has(dir, 'pnpm-lock.yaml') ? 'pnpm' : has(dir, 'yarn.lock') ? 'yarn' : null; if (lock) { pm = lock; borrowed = true; } }
+  const PRE = borrowed ? 'export PATH="$HOME/.tools/bin:$PATH" && ' : '';
+  const fetched = borrowed ? `npm install -g --prefix "$HOME/.tools" --no-audit --no-fund ${pm} && ` : '';
   // A repository that ships its own node_modules (often committed from Windows) has launchers that are not
   // runnable on a Mac; `npm rebuild` makes them again after installing.
   const shipped = has(dir, 'node_modules') ? ' && npm rebuild --no-audit --no-fund' : '';
   // pnpm stops with an error when packages have build scripts nobody approved; here everything runs inside the
   // seal, so they are allowed.
-  const install = pm === 'npm' ? `npm install --include=dev --no-audit --no-fund${shipped}` : pm === 'pnpm' ? 'pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false' : `${pm} install`;
-  const run = (s: string): string => `${pm} run ${s}`;
+  // An old project whose packages no longer agree on versions is installed the way npm did before it was strict.
+  const install = fetched + PRE + (pm === 'npm' ? `(${NPM_INSTALL})${shipped}` : pm === 'pnpm' ? 'pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false' : `${pm} install`);
+  const run = (s: string): string => `${PRE}${pm} run ${s}`;
   // npm hands a script only the arguments after `--`; the others pass them straight on.
   const runWith = (s: string, args: string): string => `${run(s)} ${pm === 'npm' ? '-- ' : ''}${args}`;
-  const tools = pm === 'npm' ? ['node'] : ['node', pm];
+  const tools = pm === 'npm' || borrowed ? ['node'] : ['node', pm];
   const base = { stack: 'node' as const, pageFolders: [], tools, hint: null };
   if (tab && fitsTab(dir, pkg, deps)) return { ...base, tools: ['node'], kind: 'tab', why: 'A small front-end project (Vite). It runs in the browser tab: its files are prepared as the browser asks for them, nothing is installed into it, and the packages it uses come from one store shared by every repository.', install: null, start: TAB_START };
 
@@ -189,7 +199,7 @@ function sources(dir: string, match: (name: string) => boolean, depth: number, l
 }
 const anySource = (files: string[], pattern: RegExp): boolean => files.some((f) => { try { return pattern.test(readFileSync(f, 'utf8')); } catch { return false; } });
 
-function detectGo(dir: string): RunPlan | null {
+function detectGo(dir: string, installed: (tool: string) => boolean = () => false): RunPlan | null {
   if (!isFile(dir, 'go.mod')) return null;
   // The program is at the top, or under cmd/<name> (the usual place when the top is a library).
   let pkg = '.';
@@ -200,9 +210,33 @@ function detectGo(dir: string): RunPlan | null {
     const named = /^module\s+\S*?([^/\s]+)\s*$/m.exec(read(dir, 'go.mod') ?? '')?.[1];
     pkg = `./cmd/${named && cmds.includes(named) ? named : cmds[0]}`;
   }
-  const install = `go build -o .coolimac-app ${pkg}`;
+  // Web files a Go program embeds (`//go:embed dist`) that are not in the repository have to be built first, by the
+  // front-end project they belong to (frp, new-api).
+  const builds: string[] = [];
+  const webTools: string[] = [];
+  for (const f of sources(dir, (n) => n.endsWith('.go') && !n.endsWith('_test.go'), 4)) {
+    for (const m of (read(dir, f.slice(dir.length + 1)) ?? '').matchAll(/^\/\/go:embed\s+(.+)$/gm)) for (const token of m[1]!.trim().split(/\s+/)) {
+      const wanted = token.replace(/^all:/, '').replace(/["`]/g, '').split(/[*?[]/)[0]!.replace(/\/+$/, '');
+      if (!wanted || wanted.includes('..')) continue;
+      const target = join(f, '..', wanted);
+      if (existsSync(target)) continue;
+      for (let d = join(target, '..'); d.startsWith(dir); d = join(d, '..')) {
+        if (isFile(d, 'package.json') && /"build"\s*:/.test(read(d, 'package.json') ?? '')) {
+          const rel = d === dir ? '.' : d.slice(dir.length + 1);
+          // The front-end part is set up with the package tool its own lock file names, when this Mac has it.
+          const tool = (isFile(d, 'bun.lock') || isFile(d, 'bun.lockb')) && installed('bun') ? 'bun' : isFile(d, 'pnpm-lock.yaml') && installed('pnpm') ? 'pnpm' : isFile(d, 'yarn.lock') && installed('yarn') ? 'yarn' : 'npm';
+          if (tool !== 'npm' && !webTools.includes(tool)) webTools.push(tool);
+          const step = tool === 'npm' ? `(cd ${rel} && (${NPM_INSTALL}) && npm run build)` : `(cd ${rel} && ${tool} install && ${tool} run build)`;
+          if (/^[\w./-]+$/.test(rel) && !builds.includes(step)) builds.push(step);
+          break;
+        }
+        if (d === dir) break;
+      }
+    }
+  }
+  const install = [...builds, `go build -o .coolimac-app ${pkg}`].join(' && ');
   const web = anySource(sources(dir, (n) => n.endsWith('.go') && !n.endsWith('_test.go'), 4), /\b(ListenAndServe(TLS)?|http\.Serve(TLS)?)\s*\(|gin\.(Default|New)\s*\(|echo\.New\s*\(|fiber\.New\s*\(|chi\.NewRouter\s*\(|mux\.NewRouter\s*\(/);
-  const base = { stack: 'go' as const, install, pageFolders: [], tools: ['go'] };
+  const base = { stack: 'go' as const, install, pageFolders: [], tools: builds.length ? ['go', 'node', ...webTools] : ['go'] };
   if (web) return { ...base, kind: 'server', why: 'A Go program that serves a page. It is built, then started.', start: './.coolimac-app', hint: null };
   return { ...base, kind: 'tool', why: 'A Go command-line tool. It is built, and you type to it in its terminal.', start: null, hint: './.coolimac-app --help' };
 }
@@ -255,7 +289,7 @@ function detectBy(dir: string, installed: (tool: string) => boolean, tab: boolea
     const missing = plan.tools.find((t) => !installed(t));
     return missing ? { cannot: `It needs ${missing === 'cargo' ? 'Rust' : missing === 'python3' ? 'Python' : missing === 'go' ? 'Go' : missing === 'node' ? 'Node' : missing}, which is not installed on this Mac.` } : plan;
   };
-  const found = need(detectNode(dir, installed, tab)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir)) ?? need(detectRust(dir));
+  const found = need(detectNode(dir, installed, tab)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir, installed)) ?? need(detectRust(dir));
   if (found) return found;
   if (isFile(dir, 'index.html')) return { stack: 'page', kind: 'page', why: 'A plain web page (index.html). Its files are shown as they are.', install: null, start: null, pageFolders: [''], tools: [], hint: null };
   const sub = ['public', 'docs', 'site', 'www', 'dist'].find((d) => isFile(join(dir, d), 'index.html'));

@@ -45,6 +45,9 @@ enum Detect {
 
     // MARK: Node
 
+    /// npm's install, tried again the way npm did before it was strict about versions when the first try cannot agree.
+    static let npmInstall = "npm install --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund --legacy-peer-deps"
+
     /// What is started for a project that runs in the browser tab: the app's own small server, sealed.
     static let tabStart = "node \"$COOLIMAC_TAB_SERVER\" --store \"$COOLIMAC_TAB_STORE\""
     // Packages that mean a project needs more than the browser tab can do (the same list as src/detect.ts).
@@ -72,16 +75,23 @@ enum Detect {
         if has(dir, "pnpm-lock.yaml") && installed("pnpm") { pm = "pnpm" }
         else if (has(dir, "bun.lockb") || has(dir, "bun.lock")) && installed("bun") { pm = "bun" }
         else if has(dir, "yarn.lock") && installed("yarn") { pm = "yarn" }
+        // A repository whose scripts expect yarn or pnpm, on a Mac that has neither: the tool is fetched with npm
+        // into the trial's own folder and used from there (excalidraw's scripts call yarn by name).
+        var borrowed = false
+        if pm == "npm", let lock = has(dir, "pnpm-lock.yaml") ? "pnpm" : has(dir, "yarn.lock") ? "yarn" : nil { pm = lock; borrowed = true }
+        let pre = borrowed ? "export PATH=\"$HOME/.tools/bin:$PATH\" && " : ""
+        let fetched = borrowed ? "npm install -g --prefix \"$HOME/.tools\" --no-audit --no-fund \(pm) && " : ""
         // A repository that ships its own node_modules (often committed from Windows) has launchers that are not
         // runnable on a Mac; `npm rebuild` makes them again after installing.
         let shipped = has(dir, "node_modules") ? " && npm rebuild --no-audit --no-fund" : ""
         // pnpm stops with an error when packages have build scripts nobody approved; here everything runs inside
         // the seal, so they are allowed.
-        let install = pm == "npm" ? "npm install --include=dev --no-audit --no-fund\(shipped)" : pm == "pnpm" ? "pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false" : "\(pm) install"
-        let run: (String) -> String = { "\(pm) run \($0)" }
+        // An old project whose packages no longer agree on versions is installed the way npm did before it was strict.
+        let install = fetched + pre + (pm == "npm" ? "(\(npmInstall))\(shipped)" : pm == "pnpm" ? "pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false" : "\(pm) install")
+        let run: (String) -> String = { "\(pre)\(pm) run \($0)" }
         // npm hands a script only the arguments after `--`; the others pass them straight on.
         let runWith: (String, String) -> String = { "\(run($0)) \(pm == "npm" ? "-- " : "")\($1)" }
-        let tools = pm == "npm" ? ["node"] : ["node", pm]
+        let tools = pm == "npm" || borrowed ? ["node"] : ["node", pm]
         if tab && fitsTab(dir, pkg, deps) {
             return .plan(RunPlan(stack: "node", kind: "tab", why: "A small front-end project (Vite). It runs in the browser tab: its files are prepared as the browser asks for them, nothing is installed into it, and the packages it uses come from one store shared by every repository.", install: nil, start: tabStart, pageFolders: [], tools: ["node"], hint: nil))
         }
@@ -225,7 +235,7 @@ enum Detect {
         files.contains { (try? String(contentsOf: $0, encoding: .utf8)).map { matches(pattern, $0, options) } ?? false }
     }
 
-    private static func detectGo(_ dir: URL) -> Detection? {
+    private static func detectGo(_ dir: URL, _ installed: (String) -> Bool = { _ in false }) -> Detection? {
         guard isFile(dir, "go.mod") else { return nil }
         let isGo: (String) -> Bool = { $0.hasSuffix(".go") && !$0.hasSuffix("_test.go") }
         // The program is at the top, or under cmd/<name> (the usual place when the top is a library).
@@ -242,10 +252,49 @@ enum Detect {
             if let mod = read(dir, "go.mod"), let re = try? NSRegularExpression(pattern: "^module\\s+\\S*?([^/\\s]+)\\s*$", options: [.anchorsMatchLines]), let m = re.firstMatch(in: mod, range: NSRange(mod.startIndex..., in: mod)), let r = Range(m.range(at: 1), in: mod) { named = String(mod[r]) }
             pkg = "./cmd/\(named.flatMap { cmds.contains($0) ? $0 : nil } ?? first)"
         }
-        let install = "go build -o .coolimac-app \(pkg)"
+        // Web files a Go program embeds (`//go:embed dist`) that are not in the repository have to be built first, by
+        // the front-end project they belong to (frp, new-api).
+        var builds: [String] = []
+        var webTools: [String] = []
+        if let embed = try? NSRegularExpression(pattern: "^//go:embed\\s+(.+)$", options: [.anchorsMatchLines]) {
+            for f in sources(dir, depth: 4, isGo) {
+                guard let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
+                for m in embed.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                    guard let r = Range(m.range(at: 1), in: text) else { continue }
+                    for token in text[r].trimmingCharacters(in: .whitespaces).split(whereSeparator: { $0 == " " || $0 == "\t" }) {
+                        var wanted = String(token)
+                        if wanted.hasPrefix("all:") { wanted.removeFirst(4) }
+                        wanted = wanted.replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "`", with: "")
+                        if let cut = wanted.firstIndex(where: { "*?[".contains($0) }) { wanted = String(wanted[..<cut]) }
+                        while wanted.hasSuffix("/") { wanted.removeLast() }
+                        if wanted.isEmpty || wanted.contains("..") { continue }
+                        let target = f.deletingLastPathComponent().realPath.appendingPathComponent(wanted)
+                        if FileManager.default.fileExists(atPath: target.path) { continue }
+                        // Both are compared by their real paths (a folder under /var is really under /private/var).
+                        let top = dir.realPath.path
+                        var d = target.deletingLastPathComponent()
+                        while d.path.hasPrefix(top) {
+                            if isFile(d, "package.json"), matches("\"build\"\\s*:", read(d, "package.json") ?? "") {
+                                let rel = d.path == top ? "." : String(d.path.dropFirst(top.count + 1))
+                                // The front-end part is set up with the package tool its own lock file names, when this Mac has it.
+                                let tool = (isFile(d, "bun.lock") || isFile(d, "bun.lockb")) && installed("bun") ? "bun" : isFile(d, "pnpm-lock.yaml") && installed("pnpm") ? "pnpm" : isFile(d, "yarn.lock") && installed("yarn") ? "yarn" : "npm"
+                                if tool != "npm" && !webTools.contains(tool) { webTools.append(tool) }
+                                let step = tool == "npm" ? "(cd \(rel) && (\(npmInstall)) && npm run build)" : "(cd \(rel) && \(tool) install && \(tool) run build)"
+                                if matches("^[\\w./-]+$", rel) && !builds.contains(step) { builds.append(step) }
+                                break
+                            }
+                            if d.path == top { break }
+                            d = d.deletingLastPathComponent()
+                        }
+                    }
+                }
+            }
+        }
+        let install = (builds + ["go build -o .coolimac-app \(pkg)"]).joined(separator: " && ")
+        let goTools = builds.isEmpty ? ["go"] : ["go", "node"] + webTools
         let web = anySource(sources(dir, depth: 4, isGo), "\\b(ListenAndServe(TLS)?|http\\.Serve(TLS)?)\\s*\\(|gin\\.(Default|New)\\s*\\(|echo\\.New\\s*\\(|fiber\\.New\\s*\\(|chi\\.NewRouter\\s*\\(|mux\\.NewRouter\\s*\\(")
-        if web { return .plan(RunPlan(stack: "go", kind: "server", why: "A Go program that serves a page. It is built, then started.", install: install, start: "./.coolimac-app", pageFolders: [], tools: ["go"], hint: nil)) }
-        return .plan(RunPlan(stack: "go", kind: "tool", why: "A Go command-line tool. It is built, and you type to it in its terminal.", install: install, start: nil, pageFolders: [], tools: ["go"], hint: "./.coolimac-app --help"))
+        if web { return .plan(RunPlan(stack: "go", kind: "server", why: "A Go program that serves a page. It is built, then started.", install: install, start: "./.coolimac-app", pageFolders: [], tools: goTools, hint: nil)) }
+        return .plan(RunPlan(stack: "go", kind: "tool", why: "A Go command-line tool. It is built, and you type to it in its terminal.", install: install, start: nil, pageFolders: [], tools: goTools, hint: "./.coolimac-app --help"))
     }
 
     private static func detectRust(_ dir: URL) -> Detection? {
@@ -292,7 +341,7 @@ enum Detect {
             let name = missing == "cargo" ? "Rust" : missing == "python3" ? "Python" : missing == "go" ? "Go" : missing == "node" ? "Node" : missing
             return .cannot("It needs \(name), which is not installed on this Mac.")
         }
-        if let found = need(detectNode(dir, installed, tab)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir)) ?? need(detectRust(dir)) { return found }
+        if let found = need(detectNode(dir, installed, tab)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir, installed)) ?? need(detectRust(dir)) { return found }
         if isFile(dir, "index.html") { return .plan(RunPlan(stack: "page", kind: "page", why: "A plain web page (index.html). Its files are shown as they are.", install: nil, start: nil, pageFolders: [""], tools: [], hint: nil)) }
         if let sub = ["public", "docs", "site", "www", "dist"].first(where: { isFile(dir.appendingPathComponent($0), "index.html") }) {
             return .plan(RunPlan(stack: "page", kind: "page", why: "A plain web page, in its \(sub) folder. Its files are shown as they are.", install: nil, start: nil, pageFolders: [sub], tools: [], hint: nil))

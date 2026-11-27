@@ -52,8 +52,23 @@ async function readRepo(ref: RepoRef): Promise<GitHubFacts> {
 /** What is running for each trial in this process: a page's file server or a sealed program. */
 const live = new Map<number, { server?: HttpServer; run?: NativeRun }>();
 
+/** A plain reason for a failure that the program's own output names in its own terms, or null. */
+export function plainReason(output: string): string | null {
+  if (/EBADPLATFORM|npm error notsup/i.test(output)) return 'One of the packages it needs is made for another system than the Mac (the package itself says so), so it cannot be installed here.';
+  if (/could not create temp file .*rustup|toolchain '[^']+' is not installed/i.test(output)) {
+    const want = /syncing channel updates for ([\w.-]+?)-(?:aarch64|x86_64)/.exec(output)?.[1] ?? /toolchain '([^'-]+)/.exec(output)?.[1];
+    return `It asks for a version of Rust this Mac does not have${want ? ` (${want})` : ''}. Coolimac does not install Rust versions; you can, with: rustup toolchain install ${want ?? '<the version it names>'}`;
+  }
+  return null;
+}
+
 function setTrial(id: number, patch: Partial<Trial>): void {
-  if (!ctx().store.get('trials', id)) return;
+  const before = ctx().store.get('trials', id);
+  if (!before) return;
+  if (patch.state === 'failed' && patch.note) {
+    const reason = plainReason((() => { try { return readFileSync(join(nativeDir(before.uuid), 'output.log'), 'utf8').slice(-12000); } catch { return ''; } })());
+    if (reason) patch = { ...patch, note: `${reason} What it printed: ${patch.note}` };
+  }
   ctx().store.update('trials', id, patch);
   // The catalog keeps what each repository turned out to be and how its last try ended.
   if (patch.state || patch.videos || patch.why) remember(ctx().store.get('trials', id)!);

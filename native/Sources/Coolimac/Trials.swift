@@ -74,7 +74,23 @@ final class TrialStore: ObservableObject {
         guard let i = trials.firstIndex(where: { $0.id == id }) else { return }
         let before = (trials[i].state, trials[i].videos.count, trials[i].why)
         change(&trials[i])
+        // A failure the program's own output explains in its own terms gets a plain reason in front.
+        if before.0 != .failed, trials[i].state == .failed, let reason = TrialStore.plainReason(String(trials[i].output.suffix(12000))), !trials[i].note.hasPrefix(reason) { trials[i].note = "\(reason) What it printed: \(trials[i].note)" }
         if before != (trials[i].state, trials[i].videos.count, trials[i].why) { remember(trials[i]) }
+    }
+
+    /// A plain reason for a failure that the program's own output names in its own terms, or nil (the same as the web app's).
+    static func plainReason(_ output: String) -> String? {
+        func first(_ pattern: String) -> String? {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]), let m = re.firstMatch(in: output, range: NSRange(output.startIndex..., in: output)) else { return nil }
+            return Range(m.range(at: m.numberOfRanges > 1 ? 1 : 0), in: output).map { String(output[$0]) }
+        }
+        if first("EBADPLATFORM|npm error notsup") != nil { return "One of the packages it needs is made for another system than the Mac (the package itself says so), so it cannot be installed here." }
+        if first("could not create temp file .*rustup|toolchain '[^']+' is not installed") != nil {
+            let want = first("syncing channel updates for ([\\w.-]+?)-(?:aarch64|x86_64)") ?? first("toolchain '([^'-]+)")
+            return "It asks for a version of Rust this Mac does not have\(want.map { " (\($0))" } ?? ""). Coolimac does not install Rust versions; you can, with: rustup toolchain install \(want ?? "<the version it names>")"
+        }
+        return nil
     }
 
     /// Notes a trial in the catalog: made on its first try, brought up to date as the try goes on.

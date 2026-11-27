@@ -19,11 +19,11 @@ const pkg = (o: object): string => JSON.stringify(o);
 
 test('Node: the start script, with the package manager the repository uses when this Mac has it', () => {
   const npm = plan({ 'package.json': pkg({ scripts: { start: 'node server.js', build: 'tsc' } }) });
-  assert.deepEqual([npm.kind, npm.install, npm.start, npm.tools], ['server', 'npm install --include=dev --no-audit --no-fund && npm run build', 'npm run start', ['node']]);
+  assert.deepEqual([npm.kind, npm.install, npm.start, npm.tools], ['server', '(npm install --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund --legacy-peer-deps) && npm run build', 'npm run start', ['node']]);
   const pnpm = plan({ 'package.json': pkg({ scripts: { start: 'node .' } }), 'pnpm-lock.yaml': '' });
   assert.deepEqual([pnpm.install, pnpm.start, pnpm.tools], ['pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false', 'pnpm run start', ['node', 'pnpm']]);
   const noPnpm = plan({ 'package.json': pkg({ scripts: { start: 'node .' } }), 'pnpm-lock.yaml': '' }, only('node'));
-  assert.equal(noPnpm.install, 'npm install --include=dev --no-audit --no-fund', 'npm when pnpm is not on this Mac');
+  assert.equal(noPnpm.install, 'npm install -g --prefix "$HOME/.tools" --no-audit --no-fund pnpm && export PATH="$HOME/.tools/bin:$PATH" && pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false', 'pnpm is fetched into the trial when this Mac has none');
   assert.equal(plan({ 'package.json': pkg({ scripts: { start: 'node .' } }), 'bun.lock': '' }).start, 'bun run start');
 });
 
@@ -37,7 +37,7 @@ test('Node: Vite, Next and Astro are given the port they ignore otherwise', () =
 
 test('Node: a project that only builds a page is built and its page shown; a tool gets a terminal; no scripts runs its main file', () => {
   const page = plan({ 'package.json': pkg({ scripts: { build: 'vite build' } }) });
-  assert.deepEqual([page.kind, page.install, page.start, page.pageFolders], ['page', 'npm install --include=dev --no-audit --no-fund && npm run build', null, ['dist', 'build', 'out', '_site', 'public']]);
+  assert.deepEqual([page.kind, page.install, page.start, page.pageFolders], ['page', '(npm install --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund --legacy-peer-deps) && npm run build', null, ['dist', 'build', 'out', '_site', 'public']]);
   const tool = plan({ 'package.json': pkg({ name: '@me/greet', bin: { greet: 'cli.js' } }), 'cli.js': '' });
   assert.deepEqual([tool.kind, tool.start, tool.hint], ['tool', null, 'node cli.js --help   (the tool is "greet")']);
   const main = plan({ 'package.json': pkg({ main: 'app/server.js' }), 'app/server.js': '' });
