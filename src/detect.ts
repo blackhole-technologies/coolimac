@@ -80,7 +80,9 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
   const body = (s: string): string => scripts[s] ?? '';
   const uses = (name: string, s: string): boolean => new RegExp(`(^|[\\s&|;/])${name}(\\s|$)`).test(body(s)) || name in deps;
   const flags = (s: string): string | null => {
-    if (uses('vite', s) && !('next' in deps)) return '--host $HOST --port $PORT';
+    // Only a script that itself runs Vite takes Vite's options: a project can list Vite and still start with a
+    // server of its own (uptime-kuma), which would refuse them.
+    if (new RegExp('(^|[\\s&|;/])vite(\\s|$)').test(body(s)) && !/\bvite\s+build\b/.test(body(s)) && !('next' in deps)) return '--host $HOST --port $PORT';
     if (/(^|[\s&|;/])next(\s|$)/.test(body(s))) return '-H $HOST -p $PORT';
     if (/(^|[\s&|;/])astro(\s|$)/.test(body(s))) return '--host $HOST --port $PORT';
     if (/(^|[\s&|;/])(nuxt|nuxi)(\s|$)/.test(body(s))) return '--host $HOST --port $PORT';

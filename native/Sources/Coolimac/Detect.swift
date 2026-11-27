@@ -88,7 +88,9 @@ enum Detect {
         let body: (String) -> String = { scripts[$0] ?? "" }
         let word: (String, String) -> Bool = { name, s in matches("(^|[\\s&|;/])\(name)(\\s|$)", body(s)) }
         let flags: (String) -> String? = { s in
-            if (word("vite", s) || deps["vite"] != nil) && deps["next"] == nil { return "--host $HOST --port $PORT" }
+            // Only a script that itself runs Vite takes Vite's options: a project can list Vite and still start
+            // with a server of its own (uptime-kuma), which would refuse them.
+            if word("vite", s) && !matches("\\bvite\\s+build\\b", body(s)) && deps["next"] == nil { return "--host $HOST --port $PORT" }
             if word("next", s) { return "-H $HOST -p $PORT" }
             if word("astro", s) { return "--host $HOST --port $PORT" }
             if word("(nuxt|nuxi)", s) { return "--host $HOST --port $PORT" }
