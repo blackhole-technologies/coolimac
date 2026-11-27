@@ -197,6 +197,8 @@ const APP_ROOT = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
 export const tabServer = (): string => join(APP_ROOT, 'src', 'tab', 'server.ts');
 /** The one store of packages shared by every repository run in the browser tab. */
 export function tabStore(): string { const d = join(ctx().dataDir, 'packages'); mkdirSync(d, { recursive: true }); return realpathSync(d); }
+/** The Pythons `uv` has fetched for projects that need one this Mac does not have, shared by every trial. */
+export function pythonStore(): string { const d = join(ctx().dataDir, 'pythons'); mkdirSync(d, { recursive: true }); return realpathSync(d); }
 const tabReadable = (): string[] => [join(APP_ROOT, 'src', 'tab'), join(APP_ROOT, 'package.json'), ...['esbuild', '@esbuild', 'es-module-lexer'].map((m) => join(APP_ROOT, 'node_modules', m))];
 
 function prepare(dir: string, plan: Pick<RunPlan, 'tools'> & { kind?: RunPlan['kind'] }, proxy: number): { real: string; profile: string; extra: Record<string, string> } {
@@ -204,8 +206,10 @@ function prepare(dir: string, plan: Pick<RunPlan, 'tools'> & { kind?: RunPlan['k
   for (const d of ['home', 'tmp', 'cache']) mkdirSync(join(real, d), { recursive: true });
   const profile = join(real, 'seal.sb');
   const tab = plan.kind === 'tab';
-  writeFileSync(profile, sealProfile(real, proxy, [...toolFolders(plan.tools), ...(tab ? tabReadable() : [])], tab ? [tabStore()] : []));
-  return { real, profile, extra: tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {} };
+  // uv fetches the Python a project needs once, into a folder every trial shares.
+  const uv = plan.tools.includes('uv');
+  writeFileSync(profile, sealProfile(real, proxy, [...toolFolders(plan.tools), ...(tab ? tabReadable() : [])], [...(tab ? [tabStore()] : []), ...(uv ? [pythonStore()] : [])]));
+  return { real, profile, extra: { ...(tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {}), ...(uv ? { UV_PYTHON_INSTALL_DIR: pythonStore() } : {}) } };
 }
 
 function projectFolder(real: string, folder?: string): string {
@@ -238,8 +242,8 @@ export async function startProgram(dir: string, plan: RunPlan, what: 'install' |
 /** What to start a sealed shell with, for a pseudo-terminal: the program, its arguments, its folder and its environment. */
 export async function sealedShell(dir: string, plan: Pick<RunPlan, 'tools'>, folder?: string): Promise<{ file: string; args: string[]; cwd: string; env: Record<string, string> }> {
   const proxy = await startEgress();
-  const { real, profile } = prepare(dir, plan, proxy);
-  return { file: '/usr/bin/sandbox-exec', args: ['-f', profile, '/bin/zsh', '-f', '-i'], cwd: projectFolder(real, folder), env: { ...sealedEnv(real, plan.tools, await freePort(), proxy), ...loopbackHooks(real), PS1: '%1~ %# ' } };
+  const { real, profile, extra } = prepare(dir, plan, proxy);
+  return { file: '/usr/bin/sandbox-exec', args: ['-f', profile, '/bin/zsh', '-f', '-i'], cwd: projectFolder(real, folder), env: { ...sealedEnv(real, plan.tools, await freePort(), proxy), ...loopbackHooks(real), ...extra, PS1: '%1~ %# ' } };
 }
 
 /** True once something accepts a connection on the port. */

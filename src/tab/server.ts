@@ -207,25 +207,33 @@ const installing = new Map<string, Promise<string>>();
 /** The folder of the store that holds `name` on the release line this project asks for, installing it on first use. */
 function inStore(name: string): Promise<string> {
   const range = deps[name];
-  const dir = join(store, `${name.replace('/', '+')}@${line(range)}`);
+  // v2: each package is kept with the packages it says it needs beside it (react-dom with react).
+  const dir = join(store, 'v2', `${name.replace('/', '+')}@${line(range)}`);
   if (existsSync(join(dir, 'node_modules', name, 'package.json'))) return Promise.resolve(dir);
   let job = installing.get(dir);
   if (!job) {
     job = new Promise<string>((done, fail) => {
-      const tmp = `${dir}.tmp-${process.pid}`;
+      const tmp = join(store, `.tmp-${process.pid}-${createHash('sha1').update(dir).digest('hex').slice(0, 8)}`);
       mkdirSync(tmp, { recursive: true });
       writeFileSync(join(tmp, 'package.json'), '{"private":true}');
       const want = line(range) === 'latest' ? name : `${name}@${range}`;
       say(`fetching ${want} into the shared store`);
-      const npm = spawn('npm', ['install', '--prefix', tmp, '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', '--omit=dev', '--legacy-peer-deps', want], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, npm_config_cache: join(store, '.npm-cache') } });
-      let err = '';
-      npm.stderr.on('data', (b: Buffer) => { err += b.toString(); });
-      npm.on('error', (e) => fail(e));
-      npm.on('exit', (code) => {
-        if (code !== 0 || !existsSync(join(tmp, 'node_modules', name, 'package.json'))) { rmSync(tmp, { recursive: true, force: true }); fail(new Error(`${want} could not be fetched: ${err.trim().split('\n').slice(-2).join(' ').slice(0, 300)}`)); return; }
-        try { if (existsSync(dir)) rmSync(tmp, { recursive: true, force: true }); else renameSync(tmp, dir); } catch { /* another run finished first */ }
-        done(dir);
-      });
+      // First with the packages it needs beside it; if those cannot be agreed on, without them.
+      const install = (loose: boolean): void => {
+        const npm = spawn('npm', ['install', '--prefix', tmp, '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', '--omit=dev', ...(loose ? ['--legacy-peer-deps'] : []), want], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, npm_config_cache: join(store, '.npm-cache') } });
+        let err = '';
+        npm.stderr.on('data', (b: Buffer) => { err += b.toString(); });
+        npm.on('error', (e) => fail(e));
+        npm.on('exit', (code) => {
+          if (code !== 0 || !existsSync(join(tmp, 'node_modules', name, 'package.json'))) {
+            if (!loose && /ERESOLVE/.test(err)) { install(true); return; }
+            rmSync(tmp, { recursive: true, force: true }); fail(new Error(`${want} could not be fetched: ${err.trim().split('\n').slice(-2).join(' ').slice(0, 300)}`)); return;
+          }
+          try { mkdirSync(dirname(dir), { recursive: true }); if (existsSync(dir)) rmSync(tmp, { recursive: true, force: true }); else renameSync(tmp, dir); } catch { /* another run finished first */ }
+          done(dir);
+        });
+      };
+      install(false);
     });
     installing.set(dir, job);
     job.catch(() => installing.delete(dir));

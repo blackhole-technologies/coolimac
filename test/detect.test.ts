@@ -48,7 +48,7 @@ test('Node: a project that only builds a page is built and its page shown; a too
 test('Python: Django, Streamlit, FastAPI and Flask are started the way each expects; uv when this Mac has it', () => {
   const django = plan({ 'manage.py': '', 'requirements.txt': 'django' });
   assert.equal(django.start, '.venv/bin/python manage.py runserver $HOST:$PORT');
-  assert.equal(django.install, 'uv venv -q .venv && uv pip install -q --python .venv/bin/python -r requirements.txt');
+  assert.equal(django.install, 'uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python -r requirements.txt');
   assert.equal(plan({ 'manage.py': '', 'requirements.txt': 'django' }, only('python3')).install, 'python3 -m venv .venv && .venv/bin/python -m pip install -q -r requirements.txt');
   assert.equal(plan({ 'app.py': 'import streamlit as st', 'requirements.txt': 'streamlit==1.40' }).start, '.venv/bin/streamlit run app.py --server.address $HOST --server.port $PORT --server.headless true');
   assert.equal(plan({ 'main.py': 'from fastapi import FastAPI\napi = FastAPI()', 'requirements.txt': 'fastapi\nuvicorn' }).start, '.venv/bin/python -m uvicorn main:api --host $HOST --port $PORT');
@@ -57,7 +57,7 @@ test('Python: Django, Streamlit, FastAPI and Flask are started the way each expe
 
 test('Python: a program that serves is started; a script or a command-line tool gets a terminal', () => {
   const serves = plan({ 'server.py': 'from http.server import HTTPServer' });
-  assert.deepEqual([serves.kind, serves.start, serves.install], ['server', '.venv/bin/python server.py', 'uv venv -q .venv']);
+  assert.deepEqual([serves.kind, serves.start, serves.install], ['server', '.venv/bin/python server.py', 'uv venv -q --python 3.12 .venv']);
   const script = plan({ 'main.py': 'print("hi")' });
   assert.deepEqual([script.kind, script.hint], ['tool', '.venv/bin/python main.py']);
   const cli = plan({ 'pyproject.toml': '[project]\nname = "greet"\n\n[project.scripts]\ngreet = "greet:main"\n' });

@@ -134,6 +134,22 @@ enum Detect {
 
     // MARK: Python
 
+    /// The Python a project should run on: the one it names, else 3.12, which older pinned packages still support
+    /// (the newest Python often breaks them). Used when `uv` is on this Mac, which fetches that Python once.
+    private static func pythonFor(_ dir: URL) -> String {
+        func group(_ pattern: String, _ text: String?, _ n: Int = 1) -> String? {
+            guard let text, let re = try? NSRegularExpression(pattern: pattern), let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let r = Range(m.range(at: n), in: text) else { return nil }
+            return String(text[r])
+        }
+        if let said = group("^\\s*(\\d+\\.\\d+)", read(dir, ".python-version")) ?? group("python-(\\d+\\.\\d+)", read(dir, "runtime.txt")) { return said }
+        let pattern = "requires-python\\s*=\\s*[\"'][^\"']*<(=?)\\s*3\\.(\\d+)"
+        if let minor = group(pattern, read(dir, "pyproject.toml"), 2).flatMap({ Int($0) }) {
+            let inclusive = !(group(pattern, read(dir, "pyproject.toml"), 1) ?? "").isEmpty
+            return "3.\(minor - (inclusive ? 0 : 1))"
+        }
+        return "3.12"
+    }
+
     private static func detectPython(_ dir: URL, _ installed: (String) -> Bool) -> Detection? {
         let pyproject = read(dir, "pyproject.toml")
         let requirements = read(dir, "requirements.txt")
@@ -141,7 +157,7 @@ enum Detect {
         if pyproject == nil && requirements == nil && !isFile(dir, "setup.py") && scriptFile == nil { return nil }
         let uv = installed("uv")
         let tools = uv ? ["python3", "uv"] : ["python3"]
-        let venv = uv ? "uv venv -q .venv" : "python3 -m venv .venv"
+        let venv = uv ? "uv venv -q --python \(pythonFor(dir)) .venv" : "python3 -m venv .venv"
         let pip = uv ? "uv pip install -q --python .venv/bin/python" : ".venv/bin/python -m pip install -q"
         var steps = [venv]
         if requirements != nil { steps.append("\(pip) -r requirements.txt") }

@@ -108,6 +108,17 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
 
 // ---------- Python
 
+/**
+ * The Python a project should run on: the one it names, else 3.12, which older pinned packages still support
+ * (the newest Python often breaks them). Used when `uv` is on this Mac, which fetches that Python once.
+ */
+function pythonFor(dir: string): string {
+  const said = /^\s*(\d+\.\d+)/.exec(read(dir, '.python-version') ?? '')?.[1] ?? /python-(\d+\.\d+)/.exec(read(dir, 'runtime.txt') ?? '')?.[1];
+  if (said) return said;
+  const upper = /requires-python\s*=\s*["'][^"']*<(=?)\s*3\.(\d+)/.exec(read(dir, 'pyproject.toml') ?? '');
+  return upper ? `3.${Number(upper[2]) - (upper[1] ? 0 : 1)}` : '3.12';
+}
+
 function detectPython(dir: string, installed: (tool: string) => boolean): RunPlan | null {
   const pyproject = read(dir, 'pyproject.toml');
   const requirements = read(dir, 'requirements.txt');
@@ -115,7 +126,7 @@ function detectPython(dir: string, installed: (tool: string) => boolean): RunPla
   if (pyproject === null && requirements === null && !isFile(dir, 'setup.py') && !scriptFile) return null;
   const uv = installed('uv');
   const tools = uv ? ['python3', 'uv'] : ['python3'];
-  const venv = uv ? 'uv venv -q .venv' : 'python3 -m venv .venv';
+  const venv = uv ? `uv venv -q --python ${pythonFor(dir)} .venv` : 'python3 -m venv .venv';
   const pip = uv ? 'uv pip install -q --python .venv/bin/python' : '.venv/bin/python -m pip install -q';
   const steps = [venv];
   if (requirements !== null) steps.push(`${pip} -r requirements.txt`);

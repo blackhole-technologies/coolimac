@@ -299,12 +299,20 @@ struct Engine {
         return d.realPath
     }
 
+    /// The Pythons `uv` has fetched for projects that need one this Mac does not have, shared by every trial.
+    static var pythonStore: URL {
+        let d = trialsRoot.deletingLastPathComponent().appendingPathComponent("pythons", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d.realPath
+    }
+
     private static func prepare(trial: URL, tools: [String], tab: Bool = false) throws -> (real: URL, profile: URL, proxy: Int) {
         let proxy = try Egress.start()
         let real = trial.realPath
         for d in ["home", "tmp", "cache"] { try FileManager.default.createDirectory(at: real.appendingPathComponent(d), withIntermediateDirectories: true) }
         let profile = real.appendingPathComponent("seal.sb")
-        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools) + (tab ? [tabFolder.path] : []), writable: tab ? [tabStore.path] : []).write(to: profile, atomically: true, encoding: .utf8)
+        // uv fetches the Python a project needs once, into a folder every trial shares.
+        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools) + (tab ? [tabFolder.path] : []), writable: (tab ? [tabStore.path] : []) + (tools.contains("uv") ? [pythonStore.path] : [])).write(to: profile, atomically: true, encoding: .utf8)
         return (real, profile, proxy)
     }
 
@@ -328,6 +336,7 @@ struct Engine {
         process.arguments = ["-e", "use POSIX; POSIX::setsid(); exec @ARGV or die $!;", "/usr/bin/sandbox-exec", "-f", profile.path, "/bin/sh", "-c", command]
         process.currentDirectoryURL = src
         var environment = sealedEnv(trial: real, tools: tools, port: port, proxy: proxy).merging(try loopbackHooks(real)) { $1 }
+        if tools.contains("uv") { environment["UV_PYTHON_INSTALL_DIR"] = pythonStore.path }
         if tab { environment["COOLIMAC_TAB_SERVER"] = tabFolder.appendingPathComponent("server.mjs").path; environment["COOLIMAC_TAB_STORE"] = tabStore.path }
         process.environment = environment
         let pipe = Pipe()
