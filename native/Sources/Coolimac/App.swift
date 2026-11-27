@@ -261,7 +261,8 @@ struct Detail: View {
                                 .accessibilityLabel("Command")
                                 .accessibilityIdentifier("command")
                             if trial.busy { Button("Stop") { store.stop(trial.id) }.accessibilityLabel("Stop the command").accessibilityIdentifier("stop-command") }
-                            else { Button("Run") { send(trial) }.disabled(command.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityLabel("Run the command").accessibilityIdentifier("run-command") }
+                            else { Button("Start as a page") { store.wake(trial.id, command: command) }.disabled(command.trimmingCharacters(in: .whitespaces).isEmpty).help("Start the program with this command and show the page it opens").accessibilityLabel("Start as a page").accessibilityIdentifier("start-as-page") }
+                            if !trial.busy { Button("Run") { send(trial) }.disabled(command.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityLabel("Run the command").accessibilityIdentifier("run-command") }
                         }
                         .padding(10)
                         Text("Commands run inside the seal, in this repository's folder: they cannot reach your files.")

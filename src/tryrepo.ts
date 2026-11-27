@@ -158,6 +158,12 @@ async function bringUp(trial: Trial, started: NativeRun, kind: RunPlan['kind']):
       return;
     }
     if (exited !== undefined) break;
+    // A program that finds its port taken may say so and carry on without ever opening a page.
+    if (i % 5 === 4 && /address already in use|EADDRINUSE/i.test((() => { try { return readFileSync(started.log, 'utf8').slice(-6000); } catch { return ''; } })())) {
+      stopRun(started); live.delete(trial.id);
+      setTrial(trial.id, { state: 'failed', note: `It insists on a port of its own, and something else on this Mac is already using that port (often another copy of the same repository). Stop the other one and try again. It printed: ${lastLines(started.log)}` });
+      return;
+    }
     await sleep(1000);
   }
   stopRun(started);
@@ -334,14 +340,19 @@ export async function runCode(language: string, code: string): Promise<{ output:
 }
 
 /** Wakes a sleeping (or stopped) trial: its program is started again from the files already there; nothing is installed again. */
-export async function wakeTrial(teamId: number, uuid: string): Promise<Trial> {
+export async function wakeTrial(teamId: number, uuid: string, command?: string): Promise<Trial> {
   const trial = owned(teamId, uuid);
-  if (trial.state !== 'asleep' && trial.state !== 'exited') throw new HttpError(409, 'It is not asleep.');
+  // With a command of the person's own (as GitTube lets a start command be changed), anything that is not busy
+  // can be started; without one, only what is asleep or stopped.
+  if (command !== undefined && (!command.trim() || command.length > 2000)) throw new HttpError(422, 'Give the command to start it with.');
+  if (command ? (trial.state === 'building' || trial.state === 'cannot' || !trial.stack || trial.stack === 'page') : (trial.state !== 'asleep' && trial.state !== 'exited')) throw new HttpError(409, command ? 'It cannot be started with a command now.' : 'It is not asleep.');
+  stop(trial.id);
   if (!existsSync(join(nativeDir(trial.uuid), 'src'))) throw new HttpError(410, 'Its files are no longer there. Remove it and try it again.');
   const project = projectOf(trial);
-  const plan = detect(project, installed, !trial.on_mac);
-  if ('cannot' in plan || !plan.start) throw new HttpError(422, 'There is nothing to start for it.');
-  setTrial(trial.id, { state: 'building', note: 'Waking.' });
+  const worked = detect(project, installed, !trial.on_mac);
+  const plan: RunPlan | null = command ? { stack: (trial.stack ?? 'node') as RunPlan['stack'], kind: 'server', why: trial.why ?? '', install: null, start: command, pageFolders: [], tools: trial.tools ?? [], hint: null } : 'cannot' in worked ? null : worked;
+  if (!plan || !plan.start) throw new HttpError(422, 'There is nothing to start for it.');
+  setTrial(trial.id, { state: 'building', urls: [], note: command ? `Starting it with: ${command}` : 'Waking.', ...(command ? { kind: 'server' as const, why: `Started with a command of your own: ${command}` } : {}) });
   const started = await startProgram(nativeDir(trial.uuid), { ...plan, install: null }, 'run', project);
   live.set(trial.id, { run: started });
   void bringUp(trial, started, plan.kind).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));

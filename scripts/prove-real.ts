@@ -106,6 +106,18 @@ try {
     }
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   }
+  // Start it with a command of the person's own.
+  if (process.env.PROVE_START && (await page.locator('[data-start-with]').count())) {
+    await page.locator('[data-start-with]').first().click(); await page.waitForSelector('.modal input[name=command]');
+    await page.fill('.modal input[name=command]', process.env.PROVE_START);
+    await page.locator('.modal button.primary').click();
+    let text = '';
+    for (let i = 0; i < 120; i++) { await sleep(1000); text = ((await page.locator('tbody tr').first().textContent()) ?? '').replace(/\s+/g, ' '); if (!text.includes('Working')) break; }
+    const href = await page.locator('a', { hasText: 'Open' }).first().getAttribute('href').catch(() => null);
+    const res = href ? await context.request.get(href).catch(() => null) : null;
+    console.log(`   "Start with a command" (${process.env.PROVE_START}): ${text.slice(0, 150)}; its page answers ${res ? `${res.status()}, title "${/<title>([^<]*)<\/title>/.exec(await res.text())?.[1] ?? ''}"` : 'nothing'}`);
+    await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+  }
   // Write code and run it, in the page.
   if (process.env.PROVE_CODE) {
     const names = await page.locator('#code select option').allTextContents();

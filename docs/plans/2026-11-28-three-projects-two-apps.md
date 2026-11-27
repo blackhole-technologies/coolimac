@@ -16,6 +16,7 @@
 | J8 | From GitTube: videos. The YouTube videos a repository's own README points to, plus the ones YouTube's own search finds that GitTube's rule says are about the repository (`aboutRepo`, ported without the AI judge); each checked with YouTube's oEmbed address (no key) | done, both apps | 2026-11-28 |
 | J11 | From GitTube: a player. A video plays inside the app (YouTube's own player) | done, both apps | 2026-11-28 |
 | J13 | From compiler's editor, kept plain: the files of a tried repository can be read, changed and saved in the app (many files, one at a time, in a text box) | done, both apps | 2026-11-28 |
+| J14 | From GitTube: the start command can be changed. A program that needs an argument or a settings file is started with a command of the person's own and shown as a page | done, both apps | 2026-11-28 |
 | J12 | From compiler: write code and run it, in the languages this Mac has (13 here), once, inside the seal, with the limits | done, both apps | 2026-11-28 |
 | J9 | From compiler's sleeping pens, without Docker: a running program nobody has a connection to for 20 minutes is stopped; its files are kept; Wake starts it again | done, both apps | 2026-11-28 |
 | J10 | From compiler's single runs, without Docker: one command run once inside the seal, with a time limit (10 minutes) and the memory limit | done, both apps | 2026-11-28 |
@@ -46,7 +47,7 @@ Four more from the same list, later on 28 November:
 | jesseduffield/lazygit | Go terminal tool | Ready: type to it; its version command answered | the same; version command typed and answered |
 | louislam/uptime-kuma | Node server that also lists Vite | ran; its first-run page opened (title "Uptime Kuma") | ran; its first-run page read in the window |
 | yt-dlp/yt-dlp | Python command-line tool | not run | Ready: type to it. No command was typed to it |
-| glanceapp/glance | Go web server that needs a settings file it does not ship | not run | built, then stopped saying it could not read `glance.yml`; shown as "Ready: type to it" with that message. It is not made to run |
+| glanceapp/glance | Go web server that wants a settings file where it is started; the repository ships an example at `docs/glance.yml` (seen in its downloaded files) | started with `./.coolimac-app --config docs/glance.yml` through "Start with a command": Running, its page answered 200 with the title "Home" | the same command through "Start as a page": the window read Running |
 
 Faults these found, none of which the session's own example projects had shown:
 
@@ -64,6 +65,7 @@ Faults these found, none of which the session's own example projects had shown:
 
 12. A project that lists Vite but starts a server of its own (uptime-kuma) was handed Vite's options and Node refused them. They now go only to a script that runs Vite.
 13. A Go terminal tool (lazygit) was taken for a web server and marked Failed. A built Go or Rust program that opens no page is now shown as something to type to.
+14. A program that finds its port taken, says so, and carries on without opening a page left the trial on "Working" (glance, with another copy running). Both apps now read that message while waiting and say the port is taken. Seen in the web app with the Mac app's copy running.
 
 Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in both apps (N3rson/Solar-System-3D: the tab run was replaced by a sealed run that reads Running); Remove in both apps, with the trial folder count going to 0 (stefanprodan/podinfo in both; N3rson/Solar-System-3D in the web app).
 

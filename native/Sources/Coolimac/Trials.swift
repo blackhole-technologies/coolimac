@@ -195,10 +195,18 @@ final class TrialStore: ObservableObject {
 
     /// Wakes a sleeping (or stopped) trial: its program is started again from the files already there; nothing is
     /// installed again.
-    func wake(_ id: String) {
-        guard let trial = trials.first(where: { $0.id == id }), var plan = trial.plan, plan.start != nil, trial.state == .asleep || trial.state == .stopped else { return }
+    /// With a command of the person's own (as GitTube lets a start command be changed), anything that is not busy
+    /// can be started as a page; without one, only what is asleep or stopped is woken.
+    func wake(_ id: String, command: String? = nil) {
+        guard let trial = trials.first(where: { $0.id == id }), var plan = trial.plan, !trial.busy else { return }
+        if let command {
+            guard !command.trimmingCharacters(in: .whitespaces).isEmpty, trial.state != .working, plan.stack != "page" else { return }
+            if let p = processes.removeValue(forKey: id) { Engine.stop(p) }
+            plan.start = command; plan.kind = "server"
+            update(id) { $0.plan?.start = command; $0.plan?.kind = "server"; $0.port = nil; $0.why = "Started with a command of your own: \(command)" }
+        } else { guard plan.start != nil, trial.state == .asleep || trial.state == .stopped else { return } }
         plan.install = nil
-        update(id) { $0.state = .working; $0.note = "Waking." }
+        update(id) { $0.state = .working; $0.note = command.map { "Starting it with: \($0)" } ?? "Waking." }
         Task {
             do {
                 let started = try Engine.startProgram(trial: folder(id), folder: project(trial), plan: plan, installOnly: false) { [weak self] text in
@@ -233,6 +241,14 @@ final class TrialStore: ObservableObject {
                 return
             }
             if !started.process.isRunning { break }
+            // A program that finds its port taken may say so and carry on without ever opening a page.
+            if i % 5 == 4, String((trials.first { $0.id == id }?.output ?? "").suffix(6000)).range(of: "address already in use|EADDRINUSE", options: [.regularExpression, .caseInsensitive]) != nil {
+                Engine.stop(started.process)
+                processes[id] = nil
+                let last = lastLines(id)
+                update(id) { $0.state = .failed; $0.note = "It insists on a port of its own, and something else on this Mac is already using that port (often another copy of the same repository). Stop the other one and try again. It printed: \(last)" }
+                return
+            }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         let stillRunning = started.process.isRunning

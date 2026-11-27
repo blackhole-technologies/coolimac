@@ -244,7 +244,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   const onceMatch = /^\/trials\/([\w-]+)\/run$/.exec(path);
   if (onceMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await runOnce(teamId, onceMatch[1]!, String(body.command ?? ''))); }
   const wakeMatch = /^\/trials\/([\w-]+)\/wake$/.exec(path);
-  if (wakeMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await wakeTrial(teamId, wakeMatch[1]!)); }
+  if (wakeMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await wakeTrial(teamId, wakeMatch[1]!, typeof body.command === 'string' ? body.command : undefined)); }
   if (path === '/catalog' && method === 'GET') return send(res, 200, catalogOf(teamId));
   const catMatch = /^\/catalog\/([\w-]+)$/.exec(path);
   if (catMatch && method === 'DELETE') { requireRole('admin'); forget(teamId, catMatch[1]!); return send(res, 200, { ok: true }); }
