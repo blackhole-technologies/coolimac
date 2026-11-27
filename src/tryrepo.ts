@@ -108,8 +108,9 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
   await download(ref.owner, ref.repo, trial.branch, dir);
   if (!alive(trial.id)) { removeNativeDir(trial.uuid); return; }
   const project = projectOf(trial);
-  // Videos its README points to, looked up while it is being set up.
-  void findVideos(project).then((videos) => { if (videos.length) setTrial(trial.id, { videos }); });
+  // Videos its README points to, and videos YouTube's own search finds that are about it, looked up while it is
+  // being set up. (With a stand-in for GitHub, in the tests, YouTube is not asked.)
+  void findVideos(project, process.env.COOLIMAC_GITHUB_API ? undefined : { owner: ref.owner, name: ref.repo, description: trial.description }).then((videos) => { if (videos.length) setTrial(trial.id, { videos }); });
   const plan = detect(project, installed, !trial.on_mac);
   if ('cannot' in plan) {
     setTrial(trial.id, { state: 'cannot', note: plan.cannot });

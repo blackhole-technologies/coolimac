@@ -63,7 +63,7 @@ struct Engine {
     static var githubApi: String { ProcessInfo.processInfo.environment["COOLIMAC_GITHUB_API"] ?? "https://api.github.com" }
     static var githubDownloads: String { ProcessInfo.processInfo.environment["COOLIMAC_GITHUB_DOWNLOADS"] ?? "https://codeload.github.com" }
 
-    struct Facts { let branch: String; let licence: String? }
+    struct Facts { let branch: String; let licence: String?; var description: String? = nil }
 
     static func facts(_ ref: RepoRef) async throws -> Facts {
         var request = URLRequest(url: URL(string: "\(githubApi)/repos/\(ref.owner)/\(ref.repo)")!)
@@ -77,7 +77,7 @@ struct Engine {
             throw EngineError.message("GitHub answered \(status).")
         }
         let licence = (json["license"] as? [String: Any])?["spdx_id"] as? String
-        return Facts(branch: ref.branch ?? branch, licence: licence)
+        return Facts(branch: ref.branch ?? branch, licence: licence, description: json["description"] as? String)
     }
 
     /// Downloads the repository's files at one branch into `<trial>/src`. Nothing in them is run.

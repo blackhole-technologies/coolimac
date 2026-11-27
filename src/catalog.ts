@@ -43,10 +43,77 @@ export function videoIds(dir: string): string[] {
   }
   return ids.slice(0, 8);
 }
+// ---------- videos about a repository, found by searching YouTube (after GitTube's youtube.ts and judge.ts)
+
+export interface Subject { owner: string; name: string; description: string | null }
+interface SearchVideo { id: string; title: string; channel: string; snippet: string; short: boolean }
+const HEADERS = {
+  'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+  'accept-language': 'en-US,en;q=0.9',
+  // Skips the cookie-consent page YouTube shows some regions in place of the results.
+  cookie: 'SOCS=CAI; CONSENT=YES+1',
+};
+const text = (o: unknown): string => {
+  const t = o as { simpleText?: string; runs?: Array<{ text?: string }> } | undefined;
+  return t?.simpleText ?? t?.runs?.map((r) => r.text ?? '').join('') ?? '';
+};
+/** The videos in a YouTube results page, from the data it starts with (`ytInitialData`), in its order. */
+export function parseSearch(html: string): SearchVideo[] {
+  const m = /var ytInitialData = (\{.*?\});<\/script>/s.exec(html);
+  if (!m) return [];
+  const out: SearchVideo[] = [];
+  const walk = (o: unknown): void => {
+    if (!o || typeof o !== 'object') return;
+    if (Array.isArray(o)) { o.forEach(walk); return; }
+    const v = (o as Record<string, unknown>).videoRenderer as Record<string, unknown> | undefined;
+    if (v && typeof v.videoId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(v.videoId)) {
+      const snippets = v.detailedMetadataSnippets as Array<{ snippetText?: unknown }> | undefined;
+      out.push({ id: v.videoId, title: text(v.title), channel: text(v.ownerText ?? v.longBylineText), snippet: text(snippets?.[0]?.snippetText ?? v.descriptionSnippet), short: !!(v.navigationEndpoint as Record<string, unknown> | undefined)?.reelWatchEndpoint });
+      return;
+    }
+    Object.values(o).forEach(walk);
+  };
+  try { walk(JSON.parse(m[1]!)); } catch { return []; }
+  return out;
+}
+const letters = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+const COMMON = new Set('the and for with your you that this from into are was its any all not can use using app apps open source based built tool tools new one more like make run runs web code free simple fast easy project'.split(' '));
+const words = (s: string): string[] => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !COMMON.has(w));
+/** A name nobody would write by chance: a dot in it, or a word of five letters or more mixing case or digits. */
+const madeUpName = (name: string): boolean => name.includes('.') || name.split(/[-_\s]+/).some((t) => t.length >= 5 && /[a-z][A-Z]|[A-Za-z]\d|\d[A-Za-z]/.test(t));
+/**
+ * Whether a search result is about a repository: its title or description names it as a word. A name of plain
+ * words must also come with its owner, GitHub, its own channel or two words of its description, or a video about
+ * paper clips would count for a repository called paperclip.
+ */
+export function aboutRepo(v: Pick<SearchVideo, 'title' | 'snippet' | 'channel'>, repo: Subject): boolean {
+  const hay = `${v.title} ${v.snippet}`;
+  const spaced = ` ${hay.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
+  const name = repo.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (letters(repo.name).length < 3) return false;
+  const named = spaced.includes(` ${name} `) || (name.includes(' ') && letters(hay).includes(letters(repo.name)));
+  if (!named) return false;
+  if (madeUpName(repo.name)) return true;
+  const own = letters(repo.owner).length >= 4 && (letters(v.channel).includes(letters(repo.owner)) || letters(hay).includes(letters(repo.owner)));
+  if (own || spaced.includes(' github ')) return true;
+  const context = new Set(words(repo.description ?? '').slice(0, 12).filter((w) => w !== letters(repo.name)));
+  return [...context].filter((w) => spaced.includes(` ${w} `) || spaced.includes(` ${w}s `)).length >= 2;
+}
+/** YouTube's results for a repository's name, kept only where the result is about it. Shorts are left out. */
+export async function searchVideos(repo: Subject, results = 'https://www.youtube.com/results'): Promise<string[]> {
+  try {
+    const res = await fetch(`${results}?search_query=${encodeURIComponent(`${repo.name} ${repo.owner} github`)}&hl=en&gl=US`, { headers: HEADERS, signal: AbortSignal.timeout(20000) });
+    if (!res.ok) return [];
+    return parseSearch(await res.text()).filter((v) => !v.short && aboutRepo(v, repo)).map((v) => v.id).slice(0, 6);
+  } catch { return []; }
+}
+
 /** The videos among them that exist and can be played, with their real titles, as YouTube's oEmbed answers. */
-export async function findVideos(dir: string, oembed = 'https://www.youtube.com/oembed'): Promise<Video[]> {
+export async function findVideos(dir: string, repo?: Subject, oembed = 'https://www.youtube.com/oembed'): Promise<Video[]> {
   const found: Video[] = [];
-  for (const id of videoIds(dir)) {
+  const ids = videoIds(dir);
+  if (repo) for (const id of await searchVideos(repo)) if (!ids.includes(id)) ids.push(id);
+  for (const id of ids.slice(0, 10)) {
     try {
       const res = await fetch(`${oembed}?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}&format=json`, { signal: AbortSignal.timeout(8000) });
       if (!res.ok) continue;

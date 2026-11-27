@@ -74,7 +74,15 @@ try {
   const vids = page.locator('[data-videos]').first();
   if (await vids.count()) {
     await vids.click(); await page.waitForSelector('.modal');
-    console.log(`   Videos: ${(await page.locator('.modal a').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim()).join(' || ').slice(0, 420)}`);
+    const plays = page.locator('.modal [data-play]');
+    console.log(`   Videos: ${(await plays.allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim()).join(' || ').slice(0, 520)}`);
+    await plays.first().click(); await sleep(6000);
+    const frame = page.frameLocator('.modal [data-player] iframe');
+    const title = await frame.locator('.ytp-title-link, .ytp-title-text').first().textContent({ timeout: 15000 }).catch(() => '');
+    const error = await frame.locator('.ytp-error').first().textContent({ timeout: 1000 }).catch(() => '');
+    console.log(`   the player, after pressing the first: ${title ? `shows "${title.trim().slice(0, 80)}"` : 'no title read'}${error ? `; it reports: ${error.trim().slice(0, 120)}` : ''}`);
+    await page.screenshot({ path: join(shots, 'real-video-player.png') });
+    if (false) console.log(`${(await page.locator('.modal a').allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim()).join(' || ').slice(0, 420)}`);
     await page.locator('.modal button').first().click().catch(() => undefined); await page.keyboard.press('Escape').catch(() => undefined);
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   }

@@ -202,7 +202,7 @@ struct Detail: View {
                         if !trial.videos.isEmpty {
                             Menu("Videos (\(trial.videos.count))") {
                                 ForEach(trial.videos, id: \.self) { video in
-                                    Button("\(video.title) — \(video.author)") { if let url = URL(string: "https://www.youtube.com/watch?v=\(video.id)") { NSWorkspace.shared.open(url) } }
+                                    Button("\(video.title) — \(video.author)") { VideoPlayer.play(video) }
                                 }
                             }
                             .fixedSize().accessibilityLabel("Videos").accessibilityIdentifier("videos")
@@ -291,6 +291,27 @@ struct OutputView: View {
 }
 
 /// Shows a running repository inside the app: a page from its files, or a program on its port.
+/// The player: YouTube's own, in a window of the app (GitTube's player does the same in its page).
+@MainActor
+enum VideoPlayer {
+    private static var windows: [NSWindow] = []
+
+    static func play(_ video: Video) {
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 450), configuration: WKWebViewConfiguration())
+        let page = "<!doctype html><html><body style='margin:0;background:#000'><iframe src='https://www.youtube-nocookie.com/embed/\(video.id)?autoplay=1' allow='autoplay; encrypted-media; picture-in-picture; fullscreen' allowfullscreen referrerpolicy='strict-origin-when-cross-origin' style='position:fixed;inset:0;width:100%;height:100%;border:0'></iframe></body></html>"
+        // YouTube refuses to play for a page with no address of its own, so the page is given one.
+        view.loadHTMLString(page, baseURL: URL(string: "https://coolimac.local/"))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 450), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.title = video.title
+        window.contentView = view
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        windows.removeAll { !$0.isVisible }
+        windows.append(window)
+    }
+}
+
 struct RepoWebView: NSViewRepresentable {
     enum Source { case folder(URL), port(Int) }
     let source: Source

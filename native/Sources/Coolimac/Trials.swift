@@ -121,7 +121,9 @@ final class TrialStore: ObservableObject {
         guard let trial = trials.first(where: { $0.id == id }) else { Engine.removeFolder(of: id); return }
         let dir = project(trial)
         // Videos its README points to, looked up while it is being set up.
-        Task { let videos = await Catalog.findVideos(dir); if !videos.isEmpty { update(id) { $0.videos = videos } } }
+        // (With a stand-in for GitHub, in the tests and proofs, YouTube is not asked.)
+        let standIn = ProcessInfo.processInfo.environment["COOLIMAC_GITHUB_API"] != nil
+        Task { let videos = await Catalog.findVideos(dir, owner: standIn ? nil : ref.owner, name: standIn ? nil : ref.repo, description: facts.description); if !videos.isEmpty { update(id) { $0.videos = videos } } }
         switch Detect.detect(dir, installed: Engine.installed, tab: !trial.onMac) {
         case .cannot(let reason):
             update(id) { $0.state = .cannot; $0.note = reason }
