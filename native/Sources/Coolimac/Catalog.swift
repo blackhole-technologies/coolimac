@@ -86,6 +86,15 @@ enum Catalog {
                 out.append(SearchVideo(id: id, title: text(v["title"]), channel: text(v["ownerText"] ?? v["longBylineText"]), snippet: text(snippets?.first?["snippetText"] ?? v["descriptionSnippet"]), short: (v["navigationEndpoint"] as? [String: Any])?["reelWatchEndpoint"] != nil, channelId: channelId))
                 return
             }
+            // A Short, as the results page lists them now (checked on the page itself on 2026-11-28).
+            if let short = dict["shortsLockupViewModel"] as? [String: Any],
+               let id = (((short["onTap"] as? [String: Any])?["innertubeCommand"] as? [String: Any])?["reelWatchEndpoint"] as? [String: Any])?["videoId"] as? String,
+               id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil {
+                let overlay = ((short["overlayMetadata"] as? [String: Any])?["primaryText"] as? [String: Any])?["content"] as? String
+                let spoken = (short["accessibilityText"] as? String ?? "").replacingOccurrences(of: ",[^,]*- play Short$", with: "", options: .regularExpression)
+                out.append(SearchVideo(id: id, title: overlay ?? spoken, channel: "", snippet: "", short: true, channelId: nil))
+                return
+            }
             dict.values.forEach(walk)
         }
         walk(root)

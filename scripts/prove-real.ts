@@ -82,6 +82,15 @@ try {
       const kept = await page.evaluate(async () => ((await (await fetch('/ui/catalog')).json()) as Array<{ repo: string; notes?: Record<string, string> }>).map((c) => `${c.repo}: ${JSON.stringify(c.notes ?? {})}`).join('; '));
       console.log(`   a note written under the first video is kept in the Catalog as: ${kept.slice(0, 200)}`);
     }
+    const shortsListed = page.locator('.modal [data-play][data-short="1"]');
+    if (await shortsListed.count()) {
+      console.log(`   Shorts listed: ${await shortsListed.count()}; first: ${((await shortsListed.first().textContent()) ?? '').replace(/\s+/g, ' ').trim().slice(0, 140)}`);
+      await shortsListed.first().click(); await sleep(7000);
+      const box = await page.locator('.modal [data-player] iframe').boundingBox();
+      console.log(`   the Short's player is ${Math.round(box?.width ?? 0)} wide by ${Math.round(box?.height ?? 0)} tall`);
+      await page.locator('.modal [data-player]').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(shots, 'real-short-player.png') });
+    }
     await plays.first().click(); await sleep(6000);
     const frame = page.frameLocator('.modal [data-player] iframe');
     const title = await frame.locator('.ytp-title-link, .ytp-title-text').first().textContent({ timeout: 15000 }).catch(() => '');

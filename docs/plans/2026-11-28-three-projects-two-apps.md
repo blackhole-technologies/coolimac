@@ -17,7 +17,7 @@
 | J11 | From GitTube: a player. A video plays inside the app (YouTube's own player) | done, both apps | 2026-11-28 |
 | J13 | From compiler's editor, kept plain: the files of a tried repository can be read, changed and saved in the app (many files, one at a time, in a text box) | done, both apps | 2026-11-28 |
 | J14 | From GitTube: the start command can be changed. A program that needs an argument or a settings file is started with a command of the person's own and shown as a page | done, both apps | 2026-11-28 |
-| J15 | From GitTube: Shorts (kept, marked, played upright), the newest uploads of the project's own channel (its public feed, when a search result comes from a channel that GitTube's rule says is the project's own), and the person's notes on videos | done, both apps. No Short turned up for the repositories tried, so Shorts were not seen | 2026-11-28 |
+| J15 | From GitTube: Shorts (kept, marked, played upright), the newest uploads of the project's own channel (its public feed, when a search result comes from a channel that GitTube's rule says is the project's own), and the person's notes on videos | done, both apps | 2026-11-28 |
 | J12 | From compiler: write code and run it, in the languages this Mac has (13 here), once, inside the seal, with the limits | done, both apps | 2026-11-28 |
 | J9 | From compiler's sleeping pens, without Docker: a running program nobody has a connection to for 20 minutes is stopped; its files are kept; Wake starts it again | done, both apps | 2026-11-28 |
 | J10 | From compiler's single runs, without Docker: one command run once inside the seal, with a time limit (10 minutes) and the memory limit | done, both apps | 2026-11-28 |
@@ -67,6 +67,8 @@ Faults these found, none of which the session's own example projects had shown:
 12. A project that lists Vite but starts a server of its own (uptime-kuma) was handed Vite's options and Node refused them. They now go only to a script that runs Vite.
 13. A Go terminal tool (lazygit) was taken for a web server and marked Failed. A built Go or Rust program that opens no page is now shown as something to type to.
 14. A program that finds its port taken, says so, and carries on without opening a page left the trial on "Working" (glance, with another copy running). Both apps now read that message while waiting and say the port is taken. Seen in the web app with the Mac app's copy running.
+15. No Short was ever found: YouTube's results page now lists Shorts in a form (`shortsLockupViewModel`) that the rule ported from GitTube does not read. Seen by fetching a results page and counting (26 on one page). Both apps now read it; GitTube's own code was not changed.
+16. The web page's Videos box was taller than the window and did not scroll, so lower rows could not be pressed. Dialog boxes now scroll.
 
 Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in both apps (N3rson/Solar-System-3D: the tab run was replaced by a sealed run that reads Running); Remove in both apps, with the trial folder count going to 0 (stefanprodan/podinfo in both; N3rson/Solar-System-3D in the web app).
 
@@ -89,6 +91,8 @@ Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in b
 Both files editors have a test that they list only the project's own text files and refuse to read or write outside the project, by path or through a link.
 
 | Video sources and notes | jesseduffield/lazygit: the list showed five named in its README and more found by search; a note written under the first video was read back from the Catalog | the same repository: the app's catalog file held five from the README, three from search and three from its author's channel; a note typed in the Videos window was kept in that file. The Videos window's own text was not read |
+
+| Shorts | louislam/uptime-kuma: three Shorts listed; one pressed and played in an upright player, 270 by 480 (picture looked at: `real-short-player.png`) | the same repository: three Shorts in the app's catalog file; one played in an upright player window, 360 by 672 (picture looked at: `real-native-short-player.png`) |
 
 Sleeping is judged by whether anything holds a connection to the program's port, looked at every 5 seconds; a visit shorter than that between looks can be missed. With the real 20-minute setting it was not waited out.
 

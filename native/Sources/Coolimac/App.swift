@@ -316,11 +316,13 @@ enum VideoPlayer {
     private static var windows: [NSWindow] = []
 
     static func play(_ video: Video) {
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 450), configuration: WKWebViewConfiguration())
+        // A Short plays upright.
+        let size = video.short == true ? NSSize(width: 360, height: 640) : NSSize(width: 800, height: 450)
+        let view = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: WKWebViewConfiguration())
         let page = "<!doctype html><html><body style='margin:0;background:#000'><iframe src='https://www.youtube-nocookie.com/embed/\(video.id)?autoplay=1' allow='autoplay; encrypted-media; picture-in-picture; fullscreen' allowfullscreen referrerpolicy='strict-origin-when-cross-origin' style='position:fixed;inset:0;width:100%;height:100%;border:0'></iframe></body></html>"
         // YouTube refuses to play for a page with no address of its own, so the page is given one.
         view.loadHTMLString(page, baseURL: URL(string: "https://coolimac.local/"))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 450), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = video.title
         window.contentView = view
         window.isReleasedWhenClosed = false

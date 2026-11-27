@@ -84,6 +84,13 @@ export function parseSearch(html: string): SearchVideo[] {
       out.push({ id: v.videoId, title: text(v.title), channel: text(v.ownerText ?? v.longBylineText), snippet: text(snippets?.[0]?.snippetText ?? v.descriptionSnippet), short: !!(v.navigationEndpoint as Record<string, unknown> | undefined)?.reelWatchEndpoint, channelId: owner && /^UC[A-Za-z0-9_-]{22}$/.test(owner) ? owner : null });
       return;
     }
+    // A Short, as the results page lists them now (checked on the page itself on 2026-11-28).
+    const short = (o as Record<string, unknown>).shortsLockupViewModel as { accessibilityText?: string; overlayMetadata?: { primaryText?: { content?: string } }; onTap?: { innertubeCommand?: { reelWatchEndpoint?: { videoId?: string } } } } | undefined;
+    const shortId = short?.onTap?.innertubeCommand?.reelWatchEndpoint?.videoId;
+    if (short && typeof shortId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(shortId)) {
+      out.push({ id: shortId, title: short.overlayMetadata?.primaryText?.content ?? (short.accessibilityText ?? '').replace(/,[^,]*- play Short$/, ''), channel: '', snippet: '', short: true, channelId: null });
+      return;
+    }
     Object.values(o).forEach(walk);
   };
   try { walk(JSON.parse(m[1]!)); } catch { return []; }
