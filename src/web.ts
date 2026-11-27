@@ -18,7 +18,7 @@ import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
 import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile } from './tryrepo.ts';
-import { catalogOf, feedOf, forget, picksOf, setNote, setShowsOtherSystems, showsOtherSystems } from './catalog.ts';
+import { catalogOf, feedOf, forget, picksOf, setNote, setShowsOtherSystems, showsOtherSystems, asksClaude, setAsksClaude } from './catalog.ts';
 import { engineSealed, machineEnabled } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
 import { wideListeners } from './exposure.ts';
@@ -250,8 +250,8 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   const wakeMatch = /^\/trials\/([\w-]+)\/wake$/.exec(path);
   if (wakeMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await wakeTrial(teamId, wakeMatch[1]!, typeof body.command === 'string' ? body.command : undefined)); }
   if (path === '/catalog' && method === 'GET') return send(res, 200, catalogOf(teamId));
-  if (path === '/videos/settings' && method === 'POST') { requireRole('admin'); setShowsOtherSystems(teamId, body.other_systems === true); return send(res, 200, { other_systems: showsOtherSystems(teamId) }); }
-  if (path === '/videos' && method === 'GET') return send(res, 200, { other_systems: showsOtherSystems(teamId), picks: picksOf(teamId), all: feedOf(teamId), notes: Object.fromEntries(catalogOf(teamId).map((e) => [e.key, e.notes ?? {}])) });
+  if (path === '/videos/settings' && method === 'POST') { requireRole('admin'); if (typeof body.other_systems === 'boolean') setShowsOtherSystems(teamId, body.other_systems); if (typeof body.ask_claude === 'boolean') setAsksClaude(teamId, body.ask_claude); return send(res, 200, { other_systems: showsOtherSystems(teamId), ask_claude: asksClaude(teamId) }); }
+  if (path === '/videos' && method === 'GET') return send(res, 200, { other_systems: showsOtherSystems(teamId), ask_claude: asksClaude(teamId), picks: picksOf(teamId), all: feedOf(teamId), notes: Object.fromEntries(catalogOf(teamId).map((e) => [e.key, e.notes ?? {}])) });
   const noteMatch = /^\/catalog\/([\w-]+)\/note$/.exec(path);
   if (noteMatch && method === 'POST') { requireRole('admin'); setNote(teamId, noteMatch[1]!, String(body.id ?? ''), String(body.text ?? '')); return send(res, 200, { ok: true }); }
   const catMatch = /^\/catalog\/([\w-]+)$/.exec(path);

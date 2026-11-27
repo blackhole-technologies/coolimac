@@ -177,6 +177,34 @@ enum Catalog {
         return found
     }
 
+    /// The AI judge, as GitTube asks Claude Code: which of the found videos are really about this repository. Off
+    /// unless switched on in the Videos window, because each use spends the owner's Claude usage. Videos the README
+    /// names are never asked about. If Claude cannot be asked, the list is kept as the rules left it.
+    static func aiJudge(owner: String, name: String, description: String?, _ videos: [Video]) -> [Video] {
+        let asked = videos.filter { $0.from != "readme" }
+        guard !asked.isEmpty, let claude = Engine.toolPath("claude") else { return videos }
+        let schema = "{\"type\":\"object\",\"properties\":{\"about\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"about\"]}"
+        let lines = asked.map { "\($0.id) | \($0.title) | channel: \($0.author)\($0.short == true ? " | a Short" : "")" }.joined(separator: "\n")
+        let prompt = "A GitHub repository: \(owner)/\(name). Its description: \(description ?? "(none)").\n\nThese YouTube videos were found by searching for its name. Say which of them are about THIS repository or the software it holds, and not about something else that merely shares its name or subject. Answer only with their ids.\n\n\(lines)"
+        let folder = Catalog.file.deletingLastPathComponent().appendingPathComponent("judge", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: claude)
+        process.arguments = ["-p", "--output-format", "json", "--json-schema", schema, "--tools", "", "--setting-sources", "user", "--no-session-persistence"]
+        process.currentDirectoryURL = folder
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input; process.standardOutput = output; process.standardError = Pipe()
+        guard (try? process.run()) != nil else { return videos }
+        input.fileHandleForWriting.write(Data(prompt.utf8)); try? input.fileHandleForWriting.close()
+        let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 180, execute: watchdog)
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit(); watchdog.cancel()
+        guard process.terminationStatus == 0, let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any], answer["is_error"] as? Bool != true,
+              let about = (answer["structured_output"] as? [String: Any])?["about"] as? [String] else { return videos }
+        return videos.filter { $0.from == "readme" || about.contains($0.id) }
+    }
+
     /// The videos that exist and can be played, with their real titles, as YouTube's oEmbed answers: the ones the
     /// README names, then the ones the search and the project's own channel gave.
     static func findVideos(_ dir: URL, owner: String? = nil, name: String? = nil, description: String? = nil) async -> [Video] {
@@ -194,6 +222,7 @@ enum Catalog {
             if forOtherSystem(title) { continue }  // made for another system than the Mac
             found.append(Video(id: id, title: title, author: json["author_name"] as? String ?? "", short: short ? true : nil, from: from))
         }
+        if let owner, let name, UserDefaults.standard.bool(forKey: "aiJudge") { return aiJudge(owner: owner, name: name, description: description, found) }
         return found
     }
 }

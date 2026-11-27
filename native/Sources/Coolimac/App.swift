@@ -51,6 +51,15 @@ enum Main {
         }
         // Says, for each title given, whether the app would leave it out as made for another system than the Mac.
         if let i = args.firstIndex(of: "--other-system") { for t in args[(i + 1)...] { print("\(Catalog.forOtherSystem(t) ? "left out" : "kept"): \(t)") }; exit(0) }
+        // Asks the real Claude about the videos kept for one repository of the catalog, through the judge's own code,
+        // and prints which it would keep. It spends the Claude account's usage: run by hand, never by the tests.
+        if let repo = value("--judge") {
+            guard let e = Catalog.load().first(where: { $0.repo == repo }) else { print("not in the catalog"); exit(1) }
+            let parts = repo.split(separator: "/").map(String.init)
+            let kept = Catalog.aiJudge(owner: parts[0], name: parts[1], description: e.why.isEmpty ? nil : nil, e.videos)
+            for v in e.videos { print("\(kept.contains(v) ? "kept" : "dropped"): \(v.title)") }
+            exit(0)
+        }
         // Prints today's picks and the size of the feed from the app's own catalog, through the code the Videos
         // window calls, so the rules can be checked without the window.
         if args.contains("--picks") {
@@ -442,6 +451,7 @@ enum AllVideosWindow {
 
 struct AllVideosView: View {
     @EnvironmentObject var store: TrialStore
+    @AppStorage("aiJudge") private var aiJudge = false
     private static let from = ["readme": "named in its README", "search": "found by search", "channel": "from its own channel"]
 
     private func row(_ v: FeedVideo, pick: Bool) -> some View {
@@ -460,6 +470,9 @@ struct AllVideosView: View {
         let picks = Picks.today(store.catalog)
         let all = Picks.feed(store.catalog)
         List {
+            Section("Settings") {
+                Toggle("Ask Claude which found videos are really about each repository, when it is tried. This uses the Claude account on this Mac each time, so it is off unless you switch it on.", isOn: $aiJudge).accessibilityIdentifier("ask-claude")
+            }
             Section("Today's picks: \(picks.count)") {
                 Text("Chosen once a day from the videos of the repositories you have tried: up to ten videos and eight Shorts, at most three from one repository, and nothing picked in the last thirty days while there is something else.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -35,6 +35,17 @@ const settingsFile = (): string => join(ctx().dataDir, 'video-settings.json');
 export function showsOtherSystems(teamId: number): boolean {
   try { return (JSON.parse(readFileSync(settingsFile(), 'utf8')) as Record<string, boolean>)[String(teamId)] === true; } catch { return false; }
 }
+/** Whether this team has switched on asking Claude about found videos (it spends the owner's Claude usage). COOLIMAC_AI_JUDGE=1 switches it on for everyone. */
+export function asksClaude(teamId: number): boolean {
+  if (process.env.COOLIMAC_AI_JUDGE === '1') return true;
+  try { return (JSON.parse(readFileSync(settingsFile(), 'utf8')) as Record<string, boolean>)[`${teamId}:judge`] === true; } catch { return false; }
+}
+export function setAsksClaude(teamId: number, on: boolean): void {
+  let all: Record<string, boolean> = {};
+  try { all = JSON.parse(readFileSync(settingsFile(), 'utf8')) as Record<string, boolean>; } catch { /* none yet */ }
+  all[`${teamId}:judge`] = on;
+  writeFileSync(settingsFile(), JSON.stringify(all));
+}
 export function setShowsOtherSystems(teamId: number, on: boolean): void {
   let all: Record<string, boolean> = {};
   try { all = JSON.parse(readFileSync(settingsFile(), 'utf8')) as Record<string, boolean>; } catch { /* none yet */ }
@@ -207,7 +218,7 @@ export async function aiJudge(repo: Subject, videos: Video[], claude = process.e
 }
 
 /** The videos among them that exist and can be played, with their real titles, as YouTube's oEmbed answers. */
-export async function findVideos(dir: string, repo?: Subject, oembed = 'https://www.youtube.com/oembed'): Promise<Video[]> {
+export async function findVideos(dir: string, repo?: Subject, oembed = 'https://www.youtube.com/oembed', judge = process.env.COOLIMAC_AI_JUDGE === '1'): Promise<Video[]> {
   const found: Video[] = [];
   const wanted: Array<{ id: string; short: boolean; from: Video['from'] }> = videoIds(dir).map((id) => ({ id, short: false, from: 'readme' as const }));
   if (repo) for (const f of await searchVideos(repo)) if (!wanted.some((w) => w.id === f.id)) wanted.push(f);
@@ -219,7 +230,7 @@ export async function findVideos(dir: string, repo?: Subject, oembed = 'https://
       if (j.title) found.push({ id, title: j.title, author: j.author_name ?? '', ...(short ? { short: true } : {}), from });
     } catch { /* YouTube could not be reached: no videos are shown */ }
   }
-  return repo && process.env.COOLIMAC_AI_JUDGE === '1' ? aiJudge(repo, found) : found;
+  return repo && judge ? aiJudge(repo, found) : found;
 }
 
 // ---------- the videos page: every video of every repository tried, and a few picked for today (GitTube's feeds
