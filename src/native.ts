@@ -6,6 +6,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer, type Server as HttpServer } from 'node:http';
 import { connect, createServer as createNetServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
@@ -301,5 +302,7 @@ export function stopRun(run: NativeRun): void {
 export function removeNativeDir(uuid: string): void {
   const dir = nativeDir(uuid);
   if (dirname(dir) !== root() || !existsSync(dir)) return;
-  rmSync(dir, { recursive: true, force: true });
+  // Some tools leave folders nobody may write to (Go's package cache), which cannot be deleted as they are.
+  try { execFileSync('/bin/chmod', ['-R', 'u+w', dir], { stdio: 'ignore' }); } catch { /* removed as far as it goes */ }
+  try { rmSync(dir, { recursive: true, force: true }); } catch { /* something in it is still held; it is removed at the next start */ }
 }

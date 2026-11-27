@@ -23,6 +23,8 @@ const server: ChildProcess = spawn(process.execPath, [join(root, 'server.ts')], 
 let base = '';
 let log = '';
 server.stdout!.on('data', (b: Buffer) => { log += b.toString(); const m = /listening on (http:\/\/\S+?)\/? /.exec(log); if (m && !base) base = m[1]!; });
+let errors = '';
+server.stderr!.on('data', (b: Buffer) => { errors += b.toString(); });
 for (let i = 0; i < 100 && !base; i++) await sleep(100);
 if (!base) { console.error('the web app did not start'); process.exit(1); }
 
@@ -68,6 +70,15 @@ try {
   }
   await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   await page.screenshot({ path: join(shots, 'real-00-list.png'), fullPage: true });
+  // "Run on the Mac instead" on a repository that ran in the browser tab, then Remove, and what is left on disk.
+  const onMac = page.locator('[data-on-mac]').first();
+  if (await onMac.count()) {
+    await onMac.click();
+    await sleep(3000);
+    let text = '';
+    for (let i = 0; i < 600; i++) { text = ((await page.locator('tbody tr').first().textContent()) ?? '').replace(/\s+/g, ' '); if (!text.includes('Working')) break; await sleep(1000); }
+    console.log(`   "Run on the Mac instead": ${(await page.locator('tbody tr').count())} row(s); ${text.slice(0, 200)}`);
+  }
   // Put it online, with no server added yet: the page should say what is needed, not fail.
   const online = page.locator('[data-online]').first();
   if (await online.count()) {
@@ -80,6 +91,18 @@ try {
     console.log(`   opened at the Mac app's hand-over address, the page says: ${((await page.textContent('.modal')) ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)} (address bar now ${page.url().replace(base, '')})`);
     console.log(`   the menu now offers: ${(await page.locator('.sidebar a, nav a').allTextContents()).map((t) => t.trim()).filter(Boolean).join(', ').slice(0, 300)}`);
   }
+  await page.keyboard.press('Escape').catch(() => undefined);
+  await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+  const { readdirSync, existsSync } = await import('node:fs');
+  const left = (): number => (existsSync(join(env.COOLIFY_DATA!, 'native')) ? readdirSync(join(env.COOLIFY_DATA!, 'native')).length : 0);
+  const before = left();
+  if (process.env.PROVE_DIRECT) {
+    const shown = await page.locator('[data-remove]').evaluateAll((els) => els.map((e) => `${(e as HTMLElement).dataset.remove} in <${e.closest('tr') ? 'a table row' : e.parentElement?.className}>`));
+    const held = await page.evaluate(async () => ((await (await fetch('/ui/trials')).json()) as Array<{ uuid: string; repo: string; state: string }>).map((t) => `${t.uuid} ${t.repo} ${t.state}`));
+    console.log(`   the page's Remove buttons: ${shown.join('; ')}\n   the web app holds: ${held.join('; ')}`);
+  }
+  while (await page.locator('[data-remove]').count() > 0) { await page.locator('[data-remove]').first().click(); await page.locator('.modal button.primary').click(); await Promise.race([page.locator('.overlay').waitFor({ state: 'detached', timeout: 120000 }), page.waitForSelector('.toast', { timeout: 120000 }).then(async (t) => { console.log(`   after pressing Remove the page said: ${((await t.textContent()) ?? '').trim().slice(0, 300)}`); })]).catch(() => undefined); await page.locator('.overlay').waitFor({ state: 'detached', timeout: 15000 }); await sleep(3000); console.log(`   three seconds after Remove the page lists ${await page.locator('[data-remove]').count()} row(s), and the disk holds ${left()} folder(s)`); await page.locator('.overlay').waitFor({ state: 'detached', timeout: 1000 }).catch(async () => { console.log(`   Remove did not finish in two minutes; the page says: ${((await page.textContent('.overlay')) ?? '').replace(/\s+/g, ' ').slice(0, 200)} ${((await page.textContent('.toast').catch(() => '')) ?? '').slice(0, 200)}`); console.log(`   the web app printed: ${errors.split('\n').filter((l) => !/Warning|trace-warnings/.test(l)).join(' | ').slice(-700)}`); throw new Error('remove'); }); await sleep(800); }
+  console.log(`   trial folders on disk: ${before} before pressing Remove on each, ${left()} after`);
 } finally {
   await browser.close();
   server.kill('SIGTERM');

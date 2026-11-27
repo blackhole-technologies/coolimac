@@ -49,7 +49,9 @@ final class TrialStore: ObservableObject {
     /// Folders left by a run of the app that did not close properly (a crash, a forced quit) are removed at start:
     /// nothing in the list refers to them any more.
     init() {
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: Engine.trialsRoot.path)) ?? [] { Engine.removeFolder(of: name) }
+        // Done off to the side, so a large leftover does not hold up the window. New trials get new names.
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: Engine.trialsRoot.path)) ?? []
+        Task.detached { for name in left { Engine.removeFolder(of: name) } }
     }
 
     private func update(_ id: String, _ change: (inout Trial) -> Void) {

@@ -419,6 +419,13 @@ struct Engine {
         guard !trialID.isEmpty, trialID.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return }
         let dir = trialsRoot.appendingPathComponent(trialID, isDirectory: true)
         guard dir.deletingLastPathComponent().standardizedFileURL.path == trialsRoot.standardizedFileURL.path else { return }
+        // Some tools leave folders nobody may write to (Go's package cache), which cannot be deleted as they are:
+        // every folder inside is made writable first.
+        if let walk = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: []) {
+            for case let item as URL in walk where (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: item.path)
+            }
+        }
         try? FileManager.default.removeItem(at: dir)
     }
 }
