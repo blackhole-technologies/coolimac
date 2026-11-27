@@ -92,6 +92,15 @@ final class TrialStore: ObservableObject {
         catalog.sort { $0.triedAt > $1.triedAt }
         Catalog.save(catalog)
     }
+    /// Keeps (or, with empty text, drops) the person's note on one of a repository's videos.
+    func setNote(repo: String, directory: String, video: String, _ text: String) {
+        guard let i = catalog.firstIndex(where: { $0.repo == repo && $0.directory == directory }) else { return }
+        var notes = catalog[i].notes ?? [:]
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { notes[video] = nil } else { notes[video] = String(text.prefix(2000)) }
+        catalog[i].notes = notes
+        Catalog.save(catalog)
+    }
+    func note(repo: String, directory: String, video: String) -> String { catalog.first { $0.repo == repo && $0.directory == directory }?.notes?[video] ?? "" }
     func forget(_ entry: CatalogEntry) { catalog.removeAll { $0.id == entry.id }; Catalog.save(catalog) }
     private func exists(_ id: String) -> Bool { trials.contains { $0.id == id } }
     private func folder(_ id: String) -> URL { Engine.trialsRoot.appendingPathComponent(id, isDirectory: true) }

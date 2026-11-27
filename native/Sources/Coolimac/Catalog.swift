@@ -8,6 +8,9 @@ struct Video: Codable, Hashable {
     let id: String
     let title: String
     let author: String
+    var short: Bool? = nil
+    /// How it was found: "readme", "search" or "channel" (the project's own channel).
+    var from: String? = nil
 }
 
 struct CatalogEntry: Codable, Identifiable {
@@ -21,6 +24,8 @@ struct CatalogEntry: Codable, Identifiable {
     var times: Int
     var triedAt: Date
     var videos: [Video]
+    /// The person's own notes on its videos, by video id (GitTube's video notes).
+    var notes: [String: String]? = nil
 }
 
 enum Catalog {
@@ -58,7 +63,7 @@ enum Catalog {
 
     // MARK: videos about a repository, found by searching YouTube (the same rules as src/catalog.ts)
 
-    struct SearchVideo { let id: String; let title: String; let channel: String; let snippet: String; let short: Bool }
+    struct SearchVideo { let id: String; let title: String; let channel: String; let snippet: String; let short: Bool; var channelId: String? = nil }
 
     private static func text(_ o: Any?) -> String {
         guard let t = o as? [String: Any] else { return "" }
@@ -76,7 +81,9 @@ enum Catalog {
             guard let dict = o as? [String: Any] else { return }
             if let v = dict["videoRenderer"] as? [String: Any], let id = v["videoId"] as? String, id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil {
                 let snippets = v["detailedMetadataSnippets"] as? [[String: Any]]
-                out.append(SearchVideo(id: id, title: text(v["title"]), channel: text(v["ownerText"] ?? v["longBylineText"]), snippet: text(snippets?.first?["snippetText"] ?? v["descriptionSnippet"]), short: (v["navigationEndpoint"] as? [String: Any])?["reelWatchEndpoint"] != nil))
+                let owner = ((((v["ownerText"] ?? v["longBylineText"]) as? [String: Any])?["runs"] as? [[String: Any]])?.first?["navigationEndpoint"] as? [String: Any]).flatMap { ($0["browseEndpoint"] as? [String: Any])?["browseId"] as? String }
+                let channelId = owner.flatMap { $0.range(of: "^UC[A-Za-z0-9_-]{22}$", options: .regularExpression) != nil ? $0 : nil }
+                out.append(SearchVideo(id: id, title: text(v["title"]), channel: text(v["ownerText"] ?? v["longBylineText"]), snippet: text(snippets?.first?["snippetText"] ?? v["descriptionSnippet"]), short: (v["navigationEndpoint"] as? [String: Any])?["reelWatchEndpoint"] != nil, channelId: channelId))
                 return
             }
             dict.values.forEach(walk)
@@ -110,28 +117,49 @@ enum Catalog {
         return context.filter { spaced.contains(" \($0) ") || spaced.contains(" \($0)s ") }.count >= 2
     }
 
-    /// YouTube's results for a repository's name, kept only where the result is about it. Shorts are left out.
-    static func searchVideos(owner: String, name: String, description: String?) async -> [String] {
-        var parts = URLComponents(string: "https://www.youtube.com/results")!
-        parts.queryItems = [URLQueryItem(name: "search_query", value: "\(name) \(owner) github"), URLQueryItem(name: "hl", value: "en"), URLQueryItem(name: "gl", value: "US")]
-        guard let url = parts.url else { return [] }
+    /// Whether a channel is the project's own: its name holds the repository's owner, or its name when that is made up.
+    static func officialChannel(_ channel: String, owner: String, name: String) -> Bool {
+        let ch = letters(channel)
+        return !ch.isEmpty && ([owner] + (madeUpName(name) ? [name] : [])).contains { letters($0).count >= 4 && ch.contains(letters($0)) }
+    }
+
+    private static func page(_ url: URL, timeout: TimeInterval) async -> String? {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 20
+        request.timeoutInterval = timeout
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
         request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
         // Skips the cookie-consent page YouTube shows some regions in place of the results.
         request.setValue("SOCS=CAI; CONSENT=YES+1", forHTTPHeaderField: "Cookie")
-        guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200, let html = String(data: data, encoding: .utf8) else { return [] }
-        return Array(parseSearch(html).filter { !$0.short && aboutRepo($0, owner: owner, name: name, description: description) }.map(\.id).prefix(6))
+        guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// YouTube's results for a repository's name, kept only where the result is about it: videos, a few Shorts, and
+    /// (when one of the results comes from the project's own channel) that channel's newest uploads from its feed.
+    static func searchVideos(owner: String, name: String, description: String?) async -> [(id: String, short: Bool, from: String)] {
+        var parts = URLComponents(string: "https://www.youtube.com/results")!
+        parts.queryItems = [URLQueryItem(name: "search_query", value: "\(name) \(owner) github"), URLQueryItem(name: "hl", value: "en"), URLQueryItem(name: "gl", value: "US")]
+        guard let url = parts.url, let html = await page(url, timeout: 20) else { return [] }
+        let all = parseSearch(html)
+        let about = all.filter { aboutRepo($0, owner: owner, name: name, description: description) }
+        var found: [(id: String, short: Bool, from: String)] = (Array(about.filter { !$0.short }.prefix(6)) + Array(about.filter { $0.short }.prefix(3))).map { ($0.id, $0.short, "search") }
+        if let own = all.first(where: { $0.channelId != nil && officialChannel($0.channel, owner: owner, name: name) })?.channelId,
+           let feedURL = URL(string: "https://www.youtube.com/feeds/videos.xml?channel_id=\(own)"), let feed = await page(feedURL, timeout: 15),
+           let re = try? NSRegularExpression(pattern: "<yt:videoId>([A-Za-z0-9_-]{11})</yt:videoId>") {
+            for m in re.matches(in: feed, range: NSRange(feed.startIndex..., in: feed)).prefix(4) {
+                if let r = Range(m.range(at: 1), in: feed), !found.contains(where: { $0.id == String(feed[r]) }) { found.append((String(feed[r]), false, "channel")) }
+            }
+        }
+        return found
     }
 
     /// The videos that exist and can be played, with their real titles, as YouTube's oEmbed answers: the ones the
-    /// README names, then the ones the search found.
+    /// README names, then the ones the search and the project's own channel gave.
     static func findVideos(_ dir: URL, owner: String? = nil, name: String? = nil, description: String? = nil) async -> [Video] {
         var found: [Video] = []
-        var ids = videoIds(dir)
-        if let owner, let name { for id in await searchVideos(owner: owner, name: name, description: description) where !ids.contains(id) { ids.append(id) } }
-        for id in ids.prefix(10) {
+        var wanted: [(id: String, short: Bool, from: String)] = videoIds(dir).map { ($0, false, "readme") }
+        if let owner, let name { for f in await searchVideos(owner: owner, name: name, description: description) where !wanted.contains(where: { $0.id == f.id }) { wanted.append(f) } }
+        for (id, short, from) in wanted.prefix(16) {
             var parts = URLComponents(string: "https://www.youtube.com/oembed")!
             parts.queryItems = [URLQueryItem(name: "url", value: "https://www.youtube.com/watch?v=\(id)"), URLQueryItem(name: "format", value: "json")]
             guard let url = parts.url else { continue }
@@ -139,7 +167,7 @@ enum Catalog {
             request.timeoutInterval = 8
             guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let title = json["title"] as? String else { continue }
-            found.append(Video(id: id, title: title, author: json["author_name"] as? String ?? ""))
+            found.append(Video(id: id, title: title, author: json["author_name"] as? String ?? "", short: short ? true : nil, from: from))
         }
         return found
     }

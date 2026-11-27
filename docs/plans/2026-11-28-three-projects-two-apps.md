@@ -17,6 +17,7 @@
 | J11 | From GitTube: a player. A video plays inside the app (YouTube's own player) | done, both apps | 2026-11-28 |
 | J13 | From compiler's editor, kept plain: the files of a tried repository can be read, changed and saved in the app (many files, one at a time, in a text box) | done, both apps | 2026-11-28 |
 | J14 | From GitTube: the start command can be changed. A program that needs an argument or a settings file is started with a command of the person's own and shown as a page | done, both apps | 2026-11-28 |
+| J15 | From GitTube: Shorts (kept, marked, played upright), the newest uploads of the project's own channel (its public feed, when a search result comes from a channel that GitTube's rule says is the project's own), and the person's notes on videos | done, both apps. No Short turned up for the repositories tried, so Shorts were not seen | 2026-11-28 |
 | J12 | From compiler: write code and run it, in the languages this Mac has (13 here), once, inside the seal, with the limits | done, both apps | 2026-11-28 |
 | J9 | From compiler's sleeping pens, without Docker: a running program nobody has a connection to for 20 minutes is stopped; its files are kept; Wake starts it again | done, both apps | 2026-11-28 |
 | J10 | From compiler's single runs, without Docker: one command run once inside the seal, with a time limit (10 minutes) and the memory limit | done, both apps | 2026-11-28 |
@@ -87,6 +88,8 @@ Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in b
 
 Both files editors have a test that they list only the project's own text files and refuse to read or write outside the project, by path or through a link.
 
+| Video sources and notes | jesseduffield/lazygit: the list showed five named in its README and more found by search; a note written under the first video was read back from the Catalog | the same repository: the app's catalog file held five from the README, three from search and three from its author's channel; a note typed in the Videos window was kept in that file. The Videos window's own text was not read |
+
 Sleeping is judged by whether anything holds a connection to the program's port, looked at every 5 seconds; a visit shorter than that between looks can be missed. With the real 20-minute setting it was not waited out.
 
 ## Not done, and unchecked
@@ -95,6 +98,6 @@ Sleeping is judged by whether anything holds a connection to the program's port,
 - The Mac app's "Put it online…" was pressed once: Safari opened the web app at the hand-over address. The web app was at the owner's sign-in screen, so the form after signing in was not seen.
 - Five repositories is a small sample. Vue and Svelte projects in the tab are untested on real repositories. `import.meta.glob`, Tailwind and Vite plugins are not supported in the tab; such projects go to the Mac lane or report a problem.
 - Compiler's containers themselves are left out, because Docker on a Mac needs a Linux machine. What they are for is done with the seal instead (J9, J10). Of its 110 languages, the ones this Mac has tools for are offered (J12); the rest would need its Docker images. Its Monaco editor (colouring, completion) and its pens' databases are not in either app: the files editor and "Write code" are plain text boxes.
-- GitTube's AI judge of videos, its channel feeds, its daily picks, its Shorts and its notes on videos are not in either app. The search asks YouTube's results page directly, as GitTube's plain read does; if YouTube changes that page, no videos are found and nothing else breaks (not tested).
+- GitTube's AI judge of videos, its daily picks and its feeds page are not in either app. The search asks YouTube's results page directly, as GitTube's plain read does; if YouTube changes that page, no videos are found and nothing else breaks (not tested).
 - **A tried page acting on the web app with the owner's sign-in.** Examined on 28 November against the running app: every changing request under `/ui/` is refused without a special header (a request without it got 403 "Missing UI header."), and a page on another port asking leave to send that header is refused (403, no permission headers), so a browser will not send it. The terminal uses the same requests, not WebSockets (read in `src/web.ts` and `ui/app.ts`). Not examined: every reading (GET) address for side effects, and the sign-in and sign-out addresses.
 - The tab server has no automated test of its own; it was exercised only by the real repositories above.

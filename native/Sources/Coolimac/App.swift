@@ -222,12 +222,7 @@ struct Detail: View {
                         }
                         if (trial.state == .asleep || trial.state == .stopped) && trial.plan?.start != nil { Button("Wake") { store.wake(trial.id) }.accessibilityLabel("Wake").accessibilityIdentifier("wake") }
                         if !trial.videos.isEmpty {
-                            Menu("Videos (\(trial.videos.count))") {
-                                ForEach(trial.videos, id: \.self) { video in
-                                    Button("\(video.title) — \(video.author)") { VideoPlayer.play(video) }
-                                }
-                            }
-                            .fixedSize().accessibilityLabel("Videos").accessibilityIdentifier("videos")
+                            Button("Videos (\(trial.videos.count))") { VideosWindow.open(store, repo: trial.repo, directory: trial.directory, videos: trial.videos) }.accessibilityLabel("Videos").accessibilityIdentifier("videos")
                         }
                         if trial.inTab && trial.state != .working { Button("Run on the Mac instead") { store.runOnMac(trial.id) }.accessibilityLabel("Run on the Mac instead").accessibilityIdentifier("run-on-mac") }
                         if trial.hasFiles && trial.state != .working { Button("Files…") { FilesWindow.open(store, trial) }.accessibilityLabel("Files").accessibilityIdentifier("files") }
@@ -333,6 +328,68 @@ enum VideoPlayer {
         window.makeKeyAndOrderFront(nil)
         windows.removeAll { !$0.isVisible }
         windows.append(window)
+    }
+}
+
+/// The videos of one repository: where each came from, a Play button, and the person's own note under each.
+@MainActor
+enum VideosWindow {
+    private static var windows: [String: NSWindow] = [:]
+
+    static func open(_ store: TrialStore, repo: String, directory: String, videos: [Video]) {
+        let key = "\(repo)\n\(directory)"
+        if let w = windows[key], w.isVisible { w.makeKeyAndOrderFront(nil); return }
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 520), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = "Videos for \(repo)"
+        w.contentView = NSHostingView(rootView: VideosView(repo: repo, directory: directory, videos: videos).environmentObject(store))
+        w.isReleasedWhenClosed = false
+        w.center()
+        w.makeKeyAndOrderFront(nil)
+        windows[key] = w
+    }
+}
+
+struct VideosView: View {
+    @EnvironmentObject var store: TrialStore
+    let repo: String
+    let directory: String
+    let videos: [Video]
+    private static let from = ["readme": "named in its README", "search": "found by search", "channel": "from its own channel"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Videos this repository's README points to, videos YouTube's search finds that are about it, and the newest from its own channel. Each was checked with YouTube and can be played. A note you write is kept with the repository in the Catalog.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            List(videos, id: \.self) { video in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(video.title).font(.headline)
+                            Text([video.author, video.short == true ? "Short" : nil, video.from.flatMap { VideosView.from[$0] }].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Play") { VideoPlayer.play(video) }.accessibilityLabel("Play \(video.title)").accessibilityIdentifier("play-\(video.id)")
+                    }
+                    NoteField(text: store.note(repo: repo, directory: directory, video: video.id)) { store.setNote(repo: repo, directory: directory, video: video.id, $0) }
+                        .accessibilityIdentifier("note-\(video.id)")
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(12)
+        .frame(minWidth: 520, minHeight: 380)
+    }
+}
+
+/// One note: kept when Return is pressed or the field is left.
+struct NoteField: View {
+    @State var text: String
+    let keep: (String) -> Void
+    var body: some View {
+        TextField("Your note on this video", text: $text)
+            .textFieldStyle(.roundedBorder)
+            .onSubmit { keep(text) }
+            .onChange(of: text) { keep($0) }
     }
 }
 

@@ -76,6 +76,12 @@ try {
     await vids.click(); await page.waitForSelector('.modal');
     const plays = page.locator('.modal [data-play]');
     console.log(`   Videos: ${(await plays.allTextContents()).map((t) => t.replace(/\s+/g, ' ').trim()).join(' || ').slice(0, 520)}`);
+    const note = page.locator('.modal [data-note]').first();
+    if (await note.count()) {
+      await note.fill('Watch this one first.'); await note.dispatchEvent('change'); await sleep(800);
+      const kept = await page.evaluate(async () => ((await (await fetch('/ui/catalog')).json()) as Array<{ repo: string; notes?: Record<string, string> }>).map((c) => `${c.repo}: ${JSON.stringify(c.notes ?? {})}`).join('; '));
+      console.log(`   a note written under the first video is kept in the Catalog as: ${kept.slice(0, 200)}`);
+    }
     await plays.first().click(); await sleep(6000);
     const frame = page.frameLocator('.modal [data-player] iframe');
     const title = await frame.locator('.ytp-title-link, .ytp-title-text').first().textContent({ timeout: 15000 }).catch(() => '');

@@ -7,10 +7,13 @@ import { join } from 'node:path';
 import { ctx } from './context.ts';
 import type { Trial } from './types.ts';
 
-export interface Video { id: string; title: string; author: string }
+/** `from` says how it was found: named in the README, found by search, or among the newest of the project's own channel. */
+export interface Video { id: string; title: string; author: string; short?: boolean; from?: 'readme' | 'search' | 'channel' }
 export interface CatalogEntry {
   key: string; team_id: number; repo: string; branch: string; directory: string; description: string | null; licence: string | null;
   stack: string | null; kind: string | null; why: string | null; last_state: string; last_note: string | null; times: number; tried_at: string; videos: Video[];
+  /** The person's own notes on its videos, by video id (GitTube's video notes). */
+  notes?: Record<string, string>;
 }
 
 const file = (): string => join(ctx().dataDir, 'catalog.json');
@@ -29,6 +32,15 @@ export function remember(t: Trial, started = false): void {
   save(all);
 }
 export function catalogOf(teamId: number): CatalogEntry[] { return load().filter((e) => e.team_id === teamId).sort((a, b) => b.tried_at.localeCompare(a.tried_at)); }
+/** Keeps (or, with empty text, drops) the person's note on one of a repository's videos. */
+export function setNote(teamId: number, key: string, videoId: string, text: string): void {
+  const all = load();
+  const e = all.find((x) => x.team_id === teamId && x.key === key);
+  if (!e || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) return;
+  e.notes = { ...(e.notes ?? {}) };
+  if (text.trim()) e.notes[videoId] = text.slice(0, 2000); else delete e.notes[videoId];
+  save(all);
+}
 export function forget(teamId: number, key: string): void { save(load().filter((e) => !(e.team_id === teamId && e.key === key))); }
 
 const VIDEO = /(?:youtube\.com\/(?:watch\?(?:[^\s"')>]*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/g;
@@ -46,7 +58,7 @@ export function videoIds(dir: string): string[] {
 // ---------- videos about a repository, found by searching YouTube (after GitTube's youtube.ts and judge.ts)
 
 export interface Subject { owner: string; name: string; description: string | null }
-interface SearchVideo { id: string; title: string; channel: string; snippet: string; short: boolean }
+interface SearchVideo { id: string; title: string; channel: string; snippet: string; short: boolean; channelId: string | null }
 const HEADERS = {
   'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
   'accept-language': 'en-US,en;q=0.9',
@@ -68,7 +80,8 @@ export function parseSearch(html: string): SearchVideo[] {
     const v = (o as Record<string, unknown>).videoRenderer as Record<string, unknown> | undefined;
     if (v && typeof v.videoId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(v.videoId)) {
       const snippets = v.detailedMetadataSnippets as Array<{ snippetText?: unknown }> | undefined;
-      out.push({ id: v.videoId, title: text(v.title), channel: text(v.ownerText ?? v.longBylineText), snippet: text(snippets?.[0]?.snippetText ?? v.descriptionSnippet), short: !!(v.navigationEndpoint as Record<string, unknown> | undefined)?.reelWatchEndpoint });
+      const owner = ((v.ownerText ?? v.longBylineText) as { runs?: Array<{ navigationEndpoint?: { browseEndpoint?: { browseId?: string } } }> } | undefined)?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId;
+      out.push({ id: v.videoId, title: text(v.title), channel: text(v.ownerText ?? v.longBylineText), snippet: text(snippets?.[0]?.snippetText ?? v.descriptionSnippet), short: !!(v.navigationEndpoint as Record<string, unknown> | undefined)?.reelWatchEndpoint, channelId: owner && /^UC[A-Za-z0-9_-]{22}$/.test(owner) ? owner : null });
       return;
     }
     Object.values(o).forEach(walk);
@@ -99,26 +112,43 @@ export function aboutRepo(v: Pick<SearchVideo, 'title' | 'snippet' | 'channel'>,
   const context = new Set(words(repo.description ?? '').slice(0, 12).filter((w) => w !== letters(repo.name)));
   return [...context].filter((w) => spaced.includes(` ${w} `) || spaced.includes(` ${w}s `)).length >= 2;
 }
-/** YouTube's results for a repository's name, kept only where the result is about it. Shorts are left out. */
-export async function searchVideos(repo: Subject, results = 'https://www.youtube.com/results'): Promise<string[]> {
+/** Whether a channel is the project's own: its name holds the repository's owner, or its name when that is made up. */
+export function officialChannel(channel: string, repo: Pick<Subject, 'owner' | 'name'>): boolean {
+  const ch = letters(channel);
+  return !!ch && [repo.owner, ...(madeUpName(repo.name) ? [repo.name] : [])].some((n) => letters(n).length >= 4 && ch.includes(letters(n)));
+}
+interface Found { id: string; short: boolean; from: 'search' | 'channel' }
+/**
+ * YouTube's results for a repository's name, kept only where the result is about it: videos, a few Shorts, and
+ * (when one of the results comes from the project's own channel) that channel's newest uploads from its public feed.
+ */
+export async function searchVideos(repo: Subject, results = 'https://www.youtube.com/results', feeds = 'https://www.youtube.com/feeds/videos.xml'): Promise<Found[]> {
   try {
     const res = await fetch(`${results}?search_query=${encodeURIComponent(`${repo.name} ${repo.owner} github`)}&hl=en&gl=US`, { headers: HEADERS, signal: AbortSignal.timeout(20000) });
     if (!res.ok) return [];
-    return parseSearch(await res.text()).filter((v) => !v.short && aboutRepo(v, repo)).map((v) => v.id).slice(0, 6);
+    const all = parseSearch(await res.text());
+    const about = all.filter((v) => aboutRepo(v, repo));
+    const found: Found[] = [...about.filter((v) => !v.short).slice(0, 6), ...about.filter((v) => v.short).slice(0, 3)].map((v) => ({ id: v.id, short: v.short, from: 'search' as const }));
+    const own = all.find((v) => v.channelId && officialChannel(v.channel, repo))?.channelId;
+    if (own) {
+      const feed = await fetch(`${feeds}?channel_id=${own}`, { headers: HEADERS, signal: AbortSignal.timeout(15000) }).then((r) => (r.ok ? r.text() : '')).catch(() => '');
+      for (const m of [...feed.matchAll(/<yt:videoId>([A-Za-z0-9_-]{11})<\/yt:videoId>/g)].slice(0, 4)) if (!found.some((f) => f.id === m[1])) found.push({ id: m[1]!, short: false, from: 'channel' });
+    }
+    return found;
   } catch { return []; }
 }
 
 /** The videos among them that exist and can be played, with their real titles, as YouTube's oEmbed answers. */
 export async function findVideos(dir: string, repo?: Subject, oembed = 'https://www.youtube.com/oembed'): Promise<Video[]> {
   const found: Video[] = [];
-  const ids = videoIds(dir);
-  if (repo) for (const id of await searchVideos(repo)) if (!ids.includes(id)) ids.push(id);
-  for (const id of ids.slice(0, 10)) {
+  const wanted: Array<{ id: string; short: boolean; from: Video['from'] }> = videoIds(dir).map((id) => ({ id, short: false, from: 'readme' as const }));
+  if (repo) for (const f of await searchVideos(repo)) if (!wanted.some((w) => w.id === f.id)) wanted.push(f);
+  for (const { id, short, from } of wanted.slice(0, 16)) {
     try {
       const res = await fetch(`${oembed}?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}&format=json`, { signal: AbortSignal.timeout(8000) });
       if (!res.ok) continue;
       const j = await res.json() as { title?: string; author_name?: string };
-      if (j.title) found.push({ id, title: j.title, author: j.author_name ?? '' });
+      if (j.title) found.push({ id, title: j.title, author: j.author_name ?? '', ...(short ? { short: true } : {}), from });
     } catch { /* YouTube could not be reached: no videos are shown */ }
   }
   return found;
