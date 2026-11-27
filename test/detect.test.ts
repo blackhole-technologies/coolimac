@@ -21,7 +21,7 @@ test('Node: the start script, with the package manager the repository uses when 
   const npm = plan({ 'package.json': pkg({ scripts: { start: 'node server.js', build: 'tsc' } }) });
   assert.deepEqual([npm.kind, npm.install, npm.start, npm.tools], ['server', 'npm install --include=dev --no-audit --no-fund && npm run build', 'npm run start', ['node']]);
   const pnpm = plan({ 'package.json': pkg({ scripts: { start: 'node .' } }), 'pnpm-lock.yaml': '' });
-  assert.deepEqual([pnpm.install, pnpm.start, pnpm.tools], ['pnpm install', 'pnpm run start', ['node', 'pnpm']]);
+  assert.deepEqual([pnpm.install, pnpm.start, pnpm.tools], ['pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false', 'pnpm run start', ['node', 'pnpm']]);
   const noPnpm = plan({ 'package.json': pkg({ scripts: { start: 'node .' } }), 'pnpm-lock.yaml': '' }, only('node'));
   assert.equal(noPnpm.install, 'npm install --include=dev --no-audit --no-fund', 'npm when pnpm is not on this Mac');
   assert.equal(plan({ 'package.json': pkg({ scripts: { start: 'node .' } }), 'bun.lock': '' }).start, 'bun run start');

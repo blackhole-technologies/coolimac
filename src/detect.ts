@@ -67,7 +67,9 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
   // A repository that ships its own node_modules (often committed from Windows) has launchers that are not
   // runnable on a Mac; `npm rebuild` makes them again after installing.
   const shipped = has(dir, 'node_modules') ? ' && npm rebuild --no-audit --no-fund' : '';
-  const install = pm === 'npm' ? `npm install --include=dev --no-audit --no-fund${shipped}` : `${pm} install`;
+  // pnpm stops with an error when packages have build scripts nobody approved; here everything runs inside the
+  // seal, so they are allowed.
+  const install = pm === 'npm' ? `npm install --include=dev --no-audit --no-fund${shipped}` : pm === 'pnpm' ? 'pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false' : `${pm} install`;
   const run = (s: string): string => `${pm} run ${s}`;
   // npm hands a script only the arguments after `--`; the others pass them straight on.
   const runWith = (s: string, args: string): string => `${run(s)} ${pm === 'npm' ? '-- ' : ''}${args}`;
@@ -192,7 +194,9 @@ function detectGo(dir: string): RunPlan | null {
   if (!sources(dir, (n) => n.endsWith('.go') && !n.endsWith('_test.go'), 0).some((f) => /^\s*package\s+main\b/m.test(read(dir, f.slice(dir.length + 1)) ?? ''))) {
     const cmds = (() => { try { return readdirSync(join(dir, 'cmd'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort(); } catch { return []; } })();
     if (!cmds.length) return { stack: 'go', kind: 'tool', why: 'A Go library with no program of its own. Its code is fetched, and you can look around in its terminal.', install: 'go mod download', start: null, pageFolders: [], tools: ['go'], hint: 'go test ./...' };
-    pkg = `./cmd/${cmds[0]}`;
+    // With several programs, the one named after the module itself is the main one (podinfo, beside its podcli).
+    const named = /^module\s+\S*?([^/\s]+)\s*$/m.exec(read(dir, 'go.mod') ?? '')?.[1];
+    pkg = `./cmd/${named && cmds.includes(named) ? named : cmds[0]}`;
   }
   const install = `go build -o .coolimac-app ${pkg}`;
   const web = anySource(sources(dir, (n) => n.endsWith('.go') && !n.endsWith('_test.go'), 4), /\b(ListenAndServe(TLS)?|http\.Serve(TLS)?)\s*\(|gin\.(Default|New)\s*\(|echo\.New\s*\(|fiber\.New\s*\(|chi\.NewRouter\s*\(|mux\.NewRouter\s*\(/);

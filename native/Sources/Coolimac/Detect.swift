@@ -75,7 +75,9 @@ enum Detect {
         // A repository that ships its own node_modules (often committed from Windows) has launchers that are not
         // runnable on a Mac; `npm rebuild` makes them again after installing.
         let shipped = has(dir, "node_modules") ? " && npm rebuild --no-audit --no-fund" : ""
-        let install = pm == "npm" ? "npm install --include=dev --no-audit --no-fund\(shipped)" : "\(pm) install"
+        // pnpm stops with an error when packages have build scripts nobody approved; here everything runs inside
+        // the seal, so they are allowed.
+        let install = pm == "npm" ? "npm install --include=dev --no-audit --no-fund\(shipped)" : pm == "pnpm" ? "pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false" : "\(pm) install"
         let run: (String) -> String = { "\(pm) run \($0)" }
         // npm hands a script only the arguments after `--`; the others pass them straight on.
         let runWith: (String, String) -> String = { "\(run($0)) \(pm == "npm" ? "-- " : "")\($1)" }
@@ -233,7 +235,10 @@ enum Detect {
             guard let first = cmds.first else {
                 return .plan(RunPlan(stack: "go", kind: "tool", why: "A Go library with no program of its own. Its code is fetched, and you can look around in its terminal.", install: "go mod download", start: nil, pageFolders: [], tools: ["go"], hint: "go test ./..."))
             }
-            pkg = "./cmd/\(first)"
+            // With several programs, the one named after the module itself is the main one (podinfo, beside its podcli).
+            var named: String?
+            if let mod = read(dir, "go.mod"), let re = try? NSRegularExpression(pattern: "^module\\s+\\S*?([^/\\s]+)\\s*$", options: [.anchorsMatchLines]), let m = re.firstMatch(in: mod, range: NSRange(mod.startIndex..., in: mod)), let r = Range(m.range(at: 1), in: mod) { named = String(mod[r]) }
+            pkg = "./cmd/\(named.flatMap { cmds.contains($0) ? $0 : nil } ?? first)"
         }
         let install = "go build -o .coolimac-app \(pkg)"
         let web = anySource(sources(dir, depth: 4, isGo), "\\b(ListenAndServe(TLS)?|http\\.Serve(TLS)?)\\s*\\(|gin\\.(Default|New)\\s*\\(|echo\\.New\\s*\\(|fiber\\.New\\s*\\(|chi\\.NewRouter\\s*\\(|mux\\.NewRouter\\s*\\(")
