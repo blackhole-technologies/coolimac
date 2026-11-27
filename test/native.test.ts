@@ -18,11 +18,14 @@ test('what runs directly on a Mac is chosen from the files at the top of the rep
 
 test('the seal refuses the home folder, refuses writes outside the program\'s folder, and refuses this Mac\'s own services', () => {
   const dir = '/private/tmp/example/trial';
-  const p = sealProfile(dir);
-  assert.match(p, /\(deny file-read\* \(subpath "\/Users"\) \(subpath "\/Volumes"\)\)/);
+  const p = sealProfile(dir, 54321);
+  assert.match(p, /\(deny file-read\* \(subpath "\/Users"\) \(subpath "\/Volumes"\)/);
   assert.match(p, /\(deny file-write\* \(subpath "\/"\)\)/);
   assert.match(p, /\(allow file-write\* \(subpath "\/private\/tmp\/example\/trial"\)/);
-  assert.match(p, /\(deny network-outbound \(remote ip "localhost:\*"\)\)/);
+  assert.match(p, /\(deny network-outbound\)\n\(allow network-outbound \(remote ip "localhost:54321"\)\)/, 'the only way out is the app\'s proxy');
+  assert.match(p, /\(deny mach-lookup\)/, 'the Mac\'s own services are refused');
+  assert.match(p, /\(deny signal \(target others\)\)/);
+  assert.match(p, /\(subpath "\/private\/tmp"\) \(subpath "\/private\/var\/folders"\)/, 'other programs\' temporary files are refused');
   assert.ok(p.indexOf('(deny file-read*') < p.indexOf(`(allow file-read* (subpath "${dir}")`), 'the allow for its own folder comes after the deny, so it wins');
   assert.ok(!/\(allow file-read\* [^\n]*\(subpath "\/Users"\)/.test(p), 'nothing gives back the whole of /Users');
 });

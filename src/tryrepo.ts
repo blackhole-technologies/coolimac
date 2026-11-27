@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { ctx } from './context.ts';
 import { HttpError } from './teams.ts';
 import { answers, chooseNativePlan, download, lastLines, nativeDir, removeNativeDir, servePage, startNode, stopRun, type NativeRun } from './native.ts';
+import { stopEgress } from './egress.ts';
 import type { BuildPack, Trial } from './types.ts';
 
 export const TRIAL_PROJECT = 'Tried repos';
@@ -176,6 +177,7 @@ export async function removeTrial(teamId: number, uuid: string): Promise<void> {
 /** Stops everything this process started. Called when the app closes, so no program outlives it. */
 export function stopAllTrials(): void {
   for (const id of [...live.keys()]) stop(id);
+  stopEgress();
 }
 
 /** At start: a trial left as running or building by an app that has since closed is no longer running. */

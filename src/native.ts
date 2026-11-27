@@ -9,6 +9,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rm
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { ctx } from './context.ts';
+import { proxyEnv, startEgress } from './egress.ts';
 
 export type NativeKind = 'page' | 'node';
 export interface NativePlan { kind: NativeKind; why: string; }
@@ -78,11 +79,16 @@ function freePort(): Promise<number> {
 function nodeHome(): string { return dirname(dirname(realpathSync(process.execPath))); }
 
 /**
- * The seal. Reading anything under /Users is refused except the program's own folder and Node itself. Writing is
- * refused everywhere except the program's own folder. Connections to this Mac's own services are refused; the
- * program may listen and may reach the internet (it has to download its packages).
+ * The seal, as a macOS sandbox profile. What a sealed program cannot do:
+ * - read anything under /Users or /Volumes, or other programs' temporary files, except its own folder and Node;
+ * - write anywhere except its own folder;
+ * - talk to the Mac's own services (the clipboard, launching other apps, the screen, the keychain, settings,
+ *   background jobs): every such request is refused except the few a program needs to run at all;
+ * - see or signal other programs;
+ * - make any outgoing connection except to the app's proxy (egress.ts), which passes only public internet addresses.
+ * It may listen on its own port. Later rules win over earlier ones.
  */
-export function sealProfile(dir: string): string {
+export function sealProfile(dir: string, proxyPort: number): string {
   const q = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   // Node walks down from the top of the disk to find itself and its program, so it must be able to see that each
   // folder on the way exists (their names only, never what is in them).
@@ -90,12 +96,18 @@ export function sealProfile(dir: string): string {
   for (const start of [dir, nodeHome()]) for (let p = dirname(start); p !== '/' && p !== '.'; p = dirname(p)) ancestors.add(p);
   return `(version 1)
 (allow default)
-(deny file-read* (subpath "/Users") (subpath "/Volumes"))
+(deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/private/var/tmp") (subpath "/Library/Keychains") (subpath "/private/var/db/dslocal"))
 (allow file-read-metadata ${[...ancestors].map((a) => `(literal ${q(a)})`).join(' ')})
 (allow file-read* (subpath ${q(dir)}) (subpath ${q(nodeHome())}))
 (deny file-write* (subpath "/"))
 (allow file-write* (subpath ${q(dir)}) (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
-(deny network-outbound (remote ip "localhost:*"))
+(deny mach-lookup)
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.notification_center") (global-name "com.apple.logd") (global-name "com.apple.system.logger") (global-name "com.apple.diagnosticd"))
+(deny appleevent-send)
+(deny signal (target others))
+(deny process-info* (target others))
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:${proxyPort}"))
 `;
 }
 
@@ -109,8 +121,9 @@ export async function startNode(dir: string, folder?: string): Promise<NativeRun
   const port = await freePort();
   const log = join(real, 'output.log');
   for (const d of ['home', 'tmp', 'npm-cache']) mkdirSync(join(real, d), { recursive: true });
+  const proxy = await startEgress();
   const profile = join(real, 'seal.sb');
-  writeFileSync(profile, sealProfile(real));
+  writeFileSync(profile, sealProfile(real, proxy));
   writeFileSync(log, '');
   const pkg = JSON.parse(readFileSync(join(src, 'package.json'), 'utf8')) as { scripts?: Record<string, string>; main?: string };
   const start = pkg.scripts?.start ? 'npm start' : pkg.main ? `node ${JSON.stringify(pkg.main)}` : existsSync(join(src, 'server.js')) ? 'node server.js' : existsSync(join(src, 'index.js')) ? 'node index.js' : '';
@@ -118,7 +131,7 @@ export async function startNode(dir: string, folder?: string): Promise<NativeRun
   const build = pkg.scripts?.build ? ' && npm run build' : '';
   const child = spawn('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', `echo "[installing]" && npm install --no-audit --no-fund${build} && echo "[starting on port ${port}]" && exec ${start}`], {
     cwd: src, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { PATH: `${join(nodeHome(), 'bin')}:/usr/bin:/bin`, HOME: join(real, 'home'), TMPDIR: join(real, 'tmp'), npm_config_cache: join(real, 'npm-cache'), PORT: String(port), HOST: '127.0.0.1', NODE_ENV: 'production', CI: 'true' },
+    env: { PATH: `${join(nodeHome(), 'bin')}:/usr/bin:/bin`, HOME: join(real, 'home'), TMPDIR: join(real, 'tmp'), npm_config_cache: join(real, 'npm-cache'), PORT: String(port), HOST: '127.0.0.1', NODE_ENV: 'production', CI: 'true', ...proxyEnv(proxy) },
   });
   const write = (b: Buffer): void => { try { appendFileSync(log, b); } catch { /* folder removed */ } };
   child.stdout!.on('data', write); child.stderr!.on('data', write);
