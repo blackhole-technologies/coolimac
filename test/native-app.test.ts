@@ -1,0 +1,190 @@
+// The native Mac app (native/, Swift) held to the web app: for the same folder both must decide the same way to
+// run it and write the same seal, and the Swift engine must run the same stand-in projects with the same results.
+// Skipped when the app has not been built (`node scripts/build-native.ts`).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { detect } from '../src/detect.ts';
+import { sealProfile, toolFolders } from '../src/native.ts';
+
+const app = fileURLToPath(new URL('../native/.build/release/Coolimac', import.meta.url));
+const built = existsSync(app);
+const nodeDir = dirname(process.execPath);
+
+function folder(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'coolimac-parity-'));
+  for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), text); }
+  return dir;
+}
+const pkg = (o: object): string => JSON.stringify(o, null, 2);
+const swift = (args: string[], env: Record<string, string> = {}): string => execFileSync(app, args, { encoding: 'utf8', env: { ...process.env, COOLIMAC_NODE_DIR: nodeDir, ...env }, timeout: 600000 });
+
+const CASES: Record<string, Record<string, string>> = {
+  'node start + build': { 'package.json': pkg({ scripts: { start: 'node server.js', build: 'tsc' } }) },
+  'node start, prepare builds': { 'package.json': pkg({ scripts: { start: 'node .', build: 'tsc', prepare: 'npm run build' } }) },
+  'node pnpm': { 'package.json': pkg({ scripts: { start: 'node .' } }), 'pnpm-lock.yaml': '' },
+  'node bun': { 'package.json': pkg({ scripts: { dev: 'bun run index.ts' } }), 'bun.lock': '' },
+  'node yarn': { 'package.json': pkg({ scripts: { start: 'node .' } }), 'yarn.lock': '' },
+  'node vite dev': { 'package.json': pkg({ scripts: { dev: 'vite' }, devDependencies: { vite: '^6' } }) },
+  'node vite by dependency': { 'package.json': pkg({ scripts: { dev: 'node dev.js' }, devDependencies: { vite: '^6' } }) },
+  'node next': { 'package.json': pkg({ scripts: { dev: 'next dev' }, dependencies: { next: '15', vite: '6' } }) },
+  'node astro': { 'package.json': pkg({ scripts: { dev: 'astro dev' } }) },
+  'node angular': { 'package.json': pkg({ scripts: { serve: 'ng serve' } }) },
+  'node preview': { 'package.json': pkg({ scripts: { build: 'vite build', preview: 'vite preview' } }) },
+  'node build only': { 'package.json': pkg({ scripts: { build: 'eleventy' } }) },
+  'node bin object': { 'package.json': pkg({ name: '@me/greet', bin: { zeta: 'z.js', alpha: 'a.js' } }) },
+  'node bin string': { 'package.json': pkg({ name: '@me/greet', bin: 'cli.js' }) },
+  'node main': { 'package.json': pkg({ main: 'app/server.js' }), 'app/server.js': '' },
+  'node index.js': { 'package.json': pkg({}), 'index.js': '' },
+  'node nothing': { 'package.json': pkg({}) },
+  'node broken json': { 'package.json': '{ not json', 'server.js': '' },
+  'page with package.json': { 'package.json': pkg({}), 'index.html': '<h1>hi</h1>' },
+  'python django': { 'manage.py': '', 'requirements.txt': 'django' },
+  'python streamlit': { 'app.py': 'import streamlit', 'requirements.txt': 'streamlit==1.40' },
+  'python gradio': { 'demo.py': 'import gradio', 'pyproject.toml': '[project]\nname="x"\ndependencies=["gradio"]\n' },
+  'python fastapi': { 'main.py': 'from fastapi import FastAPI\napi = FastAPI()', 'requirements.txt': 'fastapi\nuvicorn' },
+  'python flask': { 'app.py': 'from flask import Flask\napp = Flask(__name__)', 'requirements.txt': 'flask' },
+  'python serves': { 'server.py': 'from http.server import HTTPServer' },
+  'python script': { 'main.py': 'print("hi")' },
+  'python cli': { 'pyproject.toml': '[project]\nname = "greet"\n\n[project.scripts]\ngreet = "greet:main"\n' },
+  'python setup.py': { 'setup.py': 'from setuptools import setup; setup()' },
+  'go web': { 'go.mod': 'module x', 'main.go': 'package main\nfunc main() { http.ListenAndServe(":8080", nil) }' },
+  'go tool': { 'go.mod': 'module x', 'main.go': 'package main\nfunc main() {}' },
+  'go cmd': { 'go.mod': 'module x', 'lib.go': 'package x', 'cmd/zed/main.go': 'package main', 'cmd/alpha/main.go': 'package main' },
+  'go library': { 'go.mod': 'module x', 'lib.go': 'package x' },
+  'rust web': { 'Cargo.toml': '[package]\nname="x"\n[dependencies]\naxum = "0.8"\n' },
+  'rust tool': { 'Cargo.toml': '[package]\nname="x"\n[dependencies]\nclap = "4"\n' },
+  'rust desktop': { 'Cargo.toml': '[package]\nname="x"\n[dependencies]\neframe = "0.29"\n' },
+  'rust workspace table': { 'Cargo.toml': '[workspace]\nmembers=["a"]\n', 'a/Cargo.toml': '[package]\nname="a"\n[dependencies.actix-web]\nversion = "4"\n' },
+  'page': { 'index.html': '<h1>hi</h1>' },
+  'page in docs': { 'docs/index.html': '<h1>hi</h1>', 'README.md': '' },
+  'docker only': { Dockerfile: 'FROM alpine' },
+  'compose only': { 'compose.yaml': 'services: {}' },
+  'nothing': { 'README.md': 'hello' },
+};
+const TOOLSETS = [['node', 'pnpm', 'bun', 'yarn', 'python3', 'uv', 'go', 'cargo'], ['node', 'python3'], ['node'], []];
+
+test('the native app and the web app decide the same way to run every kind of repository', { skip: !built && 'the native app is not built' }, () => {
+  let compared = 0;
+  for (const [name, files] of Object.entries(CASES)) {
+    const dir = folder(files);
+    for (const tools of TOOLSETS) {
+      const web = detect(dir, (t) => tools.includes(t));
+      const native = JSON.parse(swift(['--plan', dir], { COOLIMAC_TOOLS: tools.join(',') })) as object;
+      assert.deepEqual(native, JSON.parse(JSON.stringify(web)), `${name}, with ${tools.join(', ') || 'nothing'} installed`);
+      compared++;
+    }
+  }
+  assert.equal(compared, Object.keys(CASES).length * TOOLSETS.length);
+});
+
+test('the native app and the web app write the same seal, character for character', { skip: !built && 'the native app is not built' }, () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'coolimac-seal-')));
+  for (const tools of [[], ['python3', 'uv'], ['go'], ['cargo'], ['node', 'pnpm', 'bun']]) {
+    assert.equal(swift(['--print-seal', dir, '54321', tools.join(',') || 'node']), sealProfile(dir, 54321, toolFolders(tools)), `tools: ${tools.join(', ') || 'none'}`);
+  }
+});
+
+// ---------- the Swift engine, run through the same stand-in projects as the web app's end-to-end test
+
+const reports = (lang: 'js' | 'py' | 'go' | 'rs'): string => ({
+  js: `const fs = require('fs'), http = require('http');
+const tryIt = (f) => { try { f(); return 'ALLOWED'; } catch (e) { return 'refused'; } };
+const r = { home: tryIt(() => fs.readdirSync(${JSON.stringify(homedir())})), writeOutside: tryIt(() => fs.writeFileSync(${JSON.stringify(join(tmpdir(), 'coolimac-outside'))}, 'x')), writeInside: tryIt(() => fs.writeFileSync(__dirname + '/inside-probe', 'x')) };
+http.createServer((q, s) => s.end(JSON.stringify(r))).listen(process.env.PORT);
+`,
+  py: `import os, json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+def attempt(f):
+    try:
+        f(); return 'ALLOWED'
+    except Exception:
+        return 'refused'
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(json.dumps({'python': True, 'home': attempt(lambda: os.listdir(${JSON.stringify(homedir())}))}).encode())
+    def log_message(self, *a): pass
+HTTPServer(('0.0.0.0', int(os.environ['PORT'])), H).serve_forever()
+`,
+  go: `package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+)
+
+func main() {
+	_, err := os.ReadDir(${JSON.stringify(homedir())})
+	home := "ALLOWED"
+	if err != nil {
+		home = "refused"
+	}
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, "go home=%s", home) })
+	http.ListenAndServe(":"+os.Getenv("PORT"), nil)
+}
+`,
+  rs: `fn main() {
+    let home = match std::fs::read_dir(${JSON.stringify(homedir())}) { Ok(_) => "ALLOWED", Err(_) => "refused" };
+    println!("rust tool home={}", home);
+}
+`,
+})[lang];
+const has = (tool: string): boolean => spawnSync('/bin/zsh', ['-lic', `command -v ${tool}`], { stdio: 'ignore' }).status === 0;
+
+test('native app: a Node program is sealed, started and served, and is kept to this Mac', { skip: !built && 'the native app is not built' }, () => {
+  const out = swift(['--selftest', folder({ 'package.json': pkg({ name: 'probe', version: '1.0.0', scripts: { start: 'node server.js' } }), 'server.js': reports('js') })]);
+  assert.match(out, /plan: node, server\./);
+  assert.match(out, /listens more widely than this Mac: false/);
+  assert.match(out, /\{"home":"refused","writeOutside":"refused","writeInside":"ALLOWED"\}/);
+  assert.equal(existsSync(join(tmpdir(), 'coolimac-outside')), false);
+});
+
+test('native app: a Python program that asks for every address is sealed, served, and kept to this Mac', { skip: !built && 'the native app is not built' }, () => {
+  const out = swift(['--selftest', folder({ 'server.py': reports('py') })]);
+  assert.match(out, /plan: python, server\./);
+  assert.match(out, /listens more widely than this Mac: false/);
+  assert.match(out, /"home": "refused"/);
+});
+
+test('native app: a Go program is built and served under the seal, and is reported when it listens more widely', { skip: (!built && 'the native app is not built') || (!has('go') && 'Go is not installed') }, () => {
+  const out = swift(['--selftest', folder({ 'go.mod': 'module gosite\n\ngo 1.21\n', 'main.go': reports('go') })]);
+  assert.match(out, /plan: go, server\./);
+  assert.match(out, /listens more widely than this Mac: true/);
+  assert.match(out, /go home=refused/);
+});
+
+test('native app: a Rust tool is built under the seal, and a command typed to it runs under the seal', { skip: (!built && 'the native app is not built') || (!has('cargo') && 'Rust is not installed') }, () => {
+  const out = swift(['--selftest', folder({ 'Cargo.toml': '[package]\nname = "rusttool"\nversion = "0.1.0"\nedition = "2021"\n', 'src/main.rs': reports('rs') }), '--run', 'cargo run --release -q']);
+  assert.match(out, /plan: rust, tool\./);
+  assert.match(out, /ready\. hint: cargo run --release -- --help/);
+  assert.match(out, /rust tool home=refused/);
+});
+
+test('native app: a page that has to be built is built under the seal; a plain page is shown; a link pointing outside is not served', { skip: !built && 'the native app is not built' }, () => {
+  const builtPage = swift(['--selftest', folder({ 'package.json': pkg({ name: 'built', version: '1.0.0', scripts: { build: `node -e "require('fs').mkdirSync('dist');require('fs').writeFileSync('dist/index.html','<h1>built page</h1>')"` } }) })]);
+  assert.match(builtPage, /plan: node, page\.[\s\S]*<h1>built page<\/h1>/);
+  const dir = folder({ 'index.html': '<h1>plain page</h1>' });
+  const secret = join(mkdtempSync(join(tmpdir(), 'coolimac-secret-')), 'secret.txt');
+  writeFileSync(secret, 'outside the repository');
+  symlinkSync(secret, join(dir, 'leak.txt'));
+  const plain = swift(['--selftest', dir]);
+  assert.match(plain, /<h1>plain page<\/h1>/);
+  assert.match(plain, /outside link served: false/);
+});
+
+test('native app: its proxy refuses this Mac and private addresses and passes the public internet', { skip: !built && 'the native app is not built' }, async (t) => {
+  const { spawn } = await import('node:child_process');
+  const proxy = spawn(app, ['--proxy-only'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    const port = await new Promise<string>((done) => proxy.stdout.once('data', (b: Buffer) => done(b.toString().trim())));
+    const via = (url: string): string => spawnSync('/usr/bin/curl', ['-s', '-m', '8', '-x', `http://127.0.0.1:${port}`, '-o', '/dev/null', '-w', '%{http_code}', url], { encoding: 'utf8' }).stdout.trim();
+    for (const url of ['http://127.0.0.1:22/', 'http://192.168.1.1/', 'http://10.0.0.1/', 'http://169.254.169.254/', 'http://localhost/', 'http://localtest.me/', 'http://example.com:8080/']) assert.equal(via(url), '403', url);
+    if (spawnSync('/usr/bin/curl', ['-s', '-m', '8', '-o', '/dev/null', 'https://example.com/']).status !== 0) { t.diagnostic('this Mac is offline; the public internet was not checked'); return; }
+    assert.equal(via('https://example.com/'), '200');
+  } finally { proxy.kill('SIGKILL'); }
+});

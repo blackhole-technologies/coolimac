@@ -1,10 +1,11 @@
-// The list of repositories being tried, and what happens to each: fetch, choose, run, stop, remove.
+// The list of repositories being tried, and what happens to each: fetch, choose, run, type to, keep, stop, remove.
 import Foundation
 import SwiftUI
 
 enum TrialState: String {
     case working = "Working"
     case running = "Running"
+    case ready = "Ready: type to it"
     case stopped = "Ran and stopped"
     case failed = "Failed"
     case cannot = "Cannot run here"
@@ -18,11 +19,16 @@ struct Trial: Identifiable {
     var why: String = ""
     var state: TrialState = .working
     var note: String = "Reading the repository."
-    var kind: RunKind?
+    var plan: RunPlan?
     /// A page's folder, or a running program's port.
     var pageFolder: URL?
     var port: Int?
     var output: String = ""
+    /// A command typed to a tool is running.
+    var busy: Bool = false
+
+    var isTool: Bool { plan?.kind == "tool" || (plan != nil && plan?.stack != "page" && state == .ready) }
+    var hasFiles: Bool { plan != nil && state != .cannot }
 }
 
 @MainActor
@@ -35,47 +41,91 @@ final class TrialStore: ObservableObject {
         guard let i = trials.firstIndex(where: { $0.id == id }) else { return }
         change(&trials[i])
     }
+    private func exists(_ id: String) -> Bool { trials.contains { $0.id == id } }
+    private func folder(_ id: String) -> URL { Engine.trialsRoot.appendingPathComponent(id, isDirectory: true) }
+    private func project(_ trial: Trial) -> URL {
+        let src = folder(trial.id).appendingPathComponent("src")
+        return trial.directory.isEmpty ? src : src.appendingPathComponent(trial.directory)
+    }
+    private func append(_ id: String, _ text: String) {
+        update(id) { $0.output = String(($0.output + text).suffix(80_000)) }
+    }
 
     func start(_ input: String) {
         guard let ref = RepoRef.parse(input) else { return }
         let id = UUID().uuidString.lowercased()
         trials.insert(Trial(id: id, repo: "\(ref.owner)/\(ref.repo)", directory: ref.directory), at: 0)
         selected = id
-        Task { await run(id: id, ref: ref) }
+        Task {
+            do { try await run(id: id, ref: ref) }
+            catch { update(id) { $0.state = .failed; $0.note = error.localizedDescription } }
+        }
     }
 
-    private func run(id: String, ref: RepoRef) async {
-        let folder = Engine.trialsRoot.appendingPathComponent(id, isDirectory: true)
-        do {
-            let facts = try await Engine.facts(ref)
-            update(id) { $0.licence = facts.licence; $0.note = "Downloading." }
-            try await Engine.download(ref, branch: facts.branch, into: folder)
-            guard trials.contains(where: { $0.id == id }) else { Engine.removeFolder(of: id); return }
-            let project = ref.directory.isEmpty ? folder.appendingPathComponent("src") : folder.appendingPathComponent("src").appendingPathComponent(ref.directory)
-            switch Engine.choosePlan(files: Engine.topFiles(of: project)) {
-            case .cannot(let reason):
-                update(id) { $0.state = .cannot; $0.note = reason }
-                Engine.removeFolder(of: id)
-            case .run(.page, let why):
-                update(id) { $0.kind = .page; $0.why = why; $0.pageFolder = project; $0.state = .running; $0.note = "" }
-            case .run(.node, let why):
-                update(id) { $0.kind = .node; $0.why = why; $0.note = "Installing and starting, sealed by macOS." }
-                try await runNode(id: id, trial: folder, project: project)
+    private func run(id: String, ref: RepoRef) async throws {
+        let facts = try await Engine.facts(ref)
+        update(id) { $0.licence = facts.licence; $0.note = "Downloading." }
+        try await Engine.download(ref, branch: facts.branch, into: folder(id))
+        guard let trial = trials.first(where: { $0.id == id }) else { Engine.removeFolder(of: id); return }
+        let dir = project(trial)
+        switch Detect.detect(dir, installed: Engine.installed) {
+        case .cannot(let reason):
+            update(id) { $0.state = .cannot; $0.note = reason }
+            Engine.removeFolder(of: id)
+        case .plan(let plan):
+            update(id) { $0.plan = plan; $0.why = plan.why }
+            if plan.kind == "page" && plan.install == nil { showPage(id, dir, plan); return }
+            update(id) { $0.note = plan.kind == "server" ? "Installing and starting, sealed by macOS." : "Installing, sealed by macOS." }
+            let started = try Engine.startProgram(trial: folder(id), folder: dir, plan: plan, installOnly: plan.kind != "server") { [weak self] text in
+                Task { @MainActor in self?.append(id, text) }
             }
-        } catch {
-            update(id) { $0.state = .failed; $0.note = error.localizedDescription }
+            processes[id] = started.process
+            if plan.kind == "server" { await waitForServer(id, started) } else { await waitForInstall(id, started, dir, plan) }
         }
     }
 
-    private func runNode(id: String, trial: URL, project: URL) async throws {
-        let started = try Engine.startNode(trial: trial, folder: project) { [weak self] text in
-            Task { @MainActor in self?.update(id) { $0.output = String(($0.output + text).suffix(60_000)) } }
+    private func showPage(_ id: String, _ dir: URL, _ plan: RunPlan) {
+        let found = plan.pageFolders.map { $0.isEmpty ? dir : dir.appendingPathComponent($0) }.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("index.html").path) }
+        guard let found else {
+            update(id) { $0.state = .failed; $0.note = "It was built, but no page (index.html) was found in \(plan.pageFolders.map { $0.isEmpty ? "its folder" : $0 }.joined(separator: ", "))." }
+            return
         }
-        processes[id] = started.process
-        for _ in 0..<600 {
-            guard trials.contains(where: { $0.id == id }) else { Engine.stop(started.process); return }
-            if Engine.answers(port: started.port) {
-                update(id) { $0.state = .running; $0.port = started.port; $0.note = "" }
+        update(id) { $0.pageFolder = found; $0.state = .running; $0.note = "" }
+    }
+
+    private func lastLines(_ id: String) -> String {
+        (trials.first { $0.id == id }?.output ?? "").split(separator: "\n").suffix(3).joined(separator: " | ")
+    }
+
+    private func waitForInstall(_ id: String, _ started: Engine.Started, _ dir: URL, _ plan: RunPlan) async {
+        for _ in 0..<3600 {
+            guard exists(id) else { Engine.stop(started.process); return }
+            if !started.process.isRunning { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        let timedOut = started.process.isRunning
+        Engine.stop(started.process)
+        processes[id] = nil
+        guard exists(id) else { return }
+        if timedOut { update(id) { $0.state = .failed; $0.note = "Installing took more than thirty minutes and was stopped." }; return }
+        let code = started.process.terminationStatus
+        guard code == 0 else { let last = lastLines(id); update(id) { $0.state = .failed; $0.note = "Installing failed (exit code \(code)). The last thing it printed: \(last)" }; return }
+        if plan.kind == "page" { showPage(id, dir, plan); return }
+        update(id) { $0.state = .ready; $0.note = plan.hint.map { "Installed. Try: \($0)" } ?? "Installed. Type a command to use it." }
+    }
+
+    /// A server is up when its own port answers, or when any port it opened answers (a program that ignores $PORT).
+    private func waitForServer(_ id: String, _ started: Engine.Started) async {
+        for i in 0..<1800 {
+            guard exists(id) else { Engine.stop(started.process); return }
+            var port: Int? = Engine.answers(port: started.port) ? started.port : nil
+            if port == nil && i % 3 == 2 { port = Engine.listening(started.process).map(\.port).first { Engine.answers(port: $0) } }
+            if let port {
+                let wide = Engine.listening(started.process).contains { $0.wide }
+                update(id) {
+                    $0.state = .running; $0.port = port
+                    $0.note = wide ? "While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that." : ""
+                }
                 watch(id: id, process: started.process)
                 return
             }
@@ -85,12 +135,12 @@ final class TrialStore: ObservableObject {
         let stillRunning = started.process.isRunning
         Engine.stop(started.process)
         processes[id] = nil
-        let code = stillRunning ? nil : Optional(started.process.terminationStatus)
+        let code: Int32? = stillRunning ? nil : started.process.terminationStatus
+        let last = lastLines(id)
         update(id) {
-            let last = $0.output.split(separator: "\n").suffix(3).joined(separator: " | ")
-            if code == 0 { $0.state = .stopped; $0.note = "It ran and finished without opening a page, which is what a command-line tool does. \(last)" }
-            else if let code { $0.state = .failed; $0.note = "It stopped while installing or starting (exit code \(code)). \(last)" }
-            else { $0.state = .failed; $0.note = "It did not open a page within ten minutes." }
+            if code == 0 { $0.state = .ready; $0.note = "It ran and finished without opening a page, which is what a command-line tool does. Type a command to run it again. \(last)" }
+            else if let code { $0.state = .failed; $0.note = "It stopped while installing or starting (exit code \(code)). The last thing it printed: \(last)" }
+            else { $0.state = .failed; $0.note = "It did not open a page within thirty minutes." }
         }
     }
 
@@ -106,6 +156,45 @@ final class TrialStore: ObservableObject {
         }
     }
 
+    /// Runs one command typed by the person, inside the trial's seal, in the project's folder.
+    func type(_ command: String, to id: String) {
+        guard let trial = trials.first(where: { $0.id == id }), let plan = trial.plan, !trial.busy, !command.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        append(id, "\n$ \(command)\n")
+        do {
+            let started = try Engine.runSealed(trial: folder(id), folder: project(trial), tools: plan.tools, command: command) { [weak self] text in
+                Task { @MainActor in self?.append(id, text) }
+            }
+            processes[id] = started.process
+            update(id) { $0.busy = true }
+            Task.detached {
+                started.process.waitUntilExit()
+                await MainActor.run {
+                    if self.processes[id] === started.process { self.processes[id] = nil }
+                    self.update(id) { $0.busy = false }
+                    let code = started.process.terminationStatus
+                    if code != 0 { self.append(id, "[exit code \(code)]\n") }
+                }
+            }
+        } catch { append(id, "\(error.localizedDescription)\n") }
+    }
+
+    /// Stops whatever is running for a trial: its program, or a command typed to it.
+    func stop(_ id: String) {
+        if let p = processes.removeValue(forKey: id) { Engine.stop(p) }
+        update(id) { $0.busy = false; if $0.state == .running && $0.port != nil { $0.state = .stopped; $0.port = nil; $0.note = "Stopped." } }
+    }
+
+    /// Copies the repository's files, as downloaded and installed, to a folder the person chooses. Returns where it went.
+    func keepCopy(of id: String, in destination: URL) throws -> URL {
+        guard let trial = trials.first(where: { $0.id == id }) else { throw EngineError.message("That trial is gone.") }
+        let name = trial.repo.split(separator: "/").last.map(String.init) ?? "repository"
+        var target = destination.appendingPathComponent(name, isDirectory: true)
+        var n = 2
+        while FileManager.default.fileExists(atPath: target.path) { target = destination.appendingPathComponent("\(name) \(n)", isDirectory: true); n += 1 }
+        try FileManager.default.copyItem(at: folder(id).appendingPathComponent("src"), to: target)
+        return target
+    }
+
     func remove(_ id: String) {
         if let p = processes.removeValue(forKey: id) { Engine.stop(p) }
         trials.removeAll { $0.id == id }
@@ -118,5 +207,6 @@ final class TrialStore: ObservableObject {
         for (_, p) in processes { Engine.stop(p) }
         processes.removeAll()
         for t in trials { Engine.removeFolder(of: t.id) }
+        Egress.stop()
     }
 }

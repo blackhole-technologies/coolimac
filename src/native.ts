@@ -9,6 +9,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rm
 import { homedir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 import { ctx } from './context.ts';
 import { proxyEnv, startEgress } from './egress.ts';
 import type { RunPlan } from './detect.ts';
@@ -178,7 +179,8 @@ function loopbackHooks(real: string): Record<string, string> {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'loopback.mjs'), NODE_HOOK);
   writeFileSync(join(dir, 'sitecustomize.py'), PYTHON_HOOK);
-  return { NODE_OPTIONS: `--import=${join(dir, 'loopback.mjs')}`, PYTHONPATH: dir };
+  // As a file address, so a space in the folder's name ("Application Support") does not split the setting in two.
+  return { NODE_OPTIONS: `--import=${pathToFileURL(join(dir, 'loopback.mjs')).href}`, PYTHONPATH: dir };
 }
 
 export interface NativeRun { child: ChildProcess; port: number; log: string; }

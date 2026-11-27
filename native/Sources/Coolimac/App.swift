@@ -1,6 +1,7 @@
-// The window: a box to paste a GitHub address, the list of repositories being tried, and the running one shown
-// inside the app. Started with `--selftest <folder>` it runs a local project through the engine with no window
-// and prints what it served, which is how the build is checked.
+// The window: a box to paste a GitHub address, the list of repositories being tried, and the selected one shown
+// inside the app: its page, or a box to type commands to it. It can also be started without a window, to be
+// checked: `--plan <folder>` prints how a folder would be run, `--selftest <folder>` runs it through the engine,
+// `--print-seal` prints the seal, `--proxy-only` runs the proxy alone.
 import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
@@ -9,12 +10,22 @@ import UniformTypeIdentifiers
 enum Main {
     static func main() {
         let args = CommandLine.arguments
-        if let i = args.firstIndex(of: "--selftest"), args.count > i + 1 {
-            exit(selfTest(folder: URL(fileURLWithPath: args[i + 1])))
+        func value(_ flag: String, _ offset: Int = 1) -> String? { args.firstIndex(of: flag).flatMap { args.count > $0 + offset ? args[$0 + offset] : nil } }
+        if let folder = value("--plan") {
+            let out: [String: Any]
+            switch Detect.detect(URL(fileURLWithPath: folder), installed: Engine.installed) {
+            case .plan(let p): out = p.json
+            case .cannot(let reason): out = ["cannot": reason]
+            }
+            let data = try! JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])
+            print(String(data: data, encoding: .utf8)!)
+            exit(0)
         }
+        if let folder = value("--selftest") { exit(selfTest(folder: URL(fileURLWithPath: folder), command: value("--run"))) }
         // Prints the seal the app would write for a folder, so it can be compared with the web app's.
-        if let i = args.firstIndex(of: "--print-seal"), args.count > i + 2, let port = Int(args[i + 2]), let home = Engine.nodeHome() {
-            print(Engine.sealProfile(trial: URL(fileURLWithPath: args[i + 1]).realPath, nodeHome: home, proxyPort: port), terminator: "")
+        if let dir = value("--print-seal"), let port = value("--print-seal", 2).flatMap(Int.init) {
+            let tools = value("--print-seal", 3).map { $0.split(separator: ",").map(String.init) } ?? []
+            print(Engine.sealProfile(trial: URL(fileURLWithPath: dir).realPath, proxyPort: port, readable: Engine.toolFolders(tools)), terminator: "")
             exit(0)
         }
         // Keeps the proxy running and prints its port, so its refusals can be checked from outside.
@@ -74,7 +85,7 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(trial.repo + (trial.directory.isEmpty ? "" : " /\(trial.directory)")).font(.headline)
                             Text(trial.state.rawValue).font(.subheadline)
-                                .foregroundStyle(trial.state == .running ? Color.green : trial.state == .working ? Color.secondary : Color.orange)
+                                .foregroundStyle(trial.state == .running || trial.state == .ready ? Color.green : trial.state == .working ? Color.secondary : Color.orange)
                         }
                         .padding(.vertical, 3)
                         .tag(trial.id)
@@ -97,38 +108,96 @@ struct ContentView: View {
 struct Detail: View {
     @EnvironmentObject var store: TrialStore
     let trial: Trial?
+    @State private var command = ""
+    @State private var showOutput = false
+    @State private var kept: String?
 
     var body: some View {
         if let trial {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(trial.why.isEmpty ? trial.state.rawValue : trial.why)
                         Text(trial.licence.map { "Licence: \($0). Respecting it is up to you." } ?? "No licence was found. Respecting the owner's rights is up to you.")
                             .font(.caption).foregroundStyle(.secondary)
+                        if let kept { Text("A copy is in \(kept)").font(.caption).foregroundStyle(.secondary) }
                     }
                     Spacer()
+                    if trial.state == .running, trial.port != nil {
+                        Toggle("Output", isOn: $showOutput).toggleStyle(.button)
+                        Button("Open in browser") { if let port = trial.port, let url = URL(string: "http://127.0.0.1:\(port)/") { NSWorkspace.shared.open(url) } }
+                        Button("Stop") { store.stop(trial.id) }
+                    }
+                    if trial.hasFiles && trial.state != .working { Button("Keep a copy…") { keep(trial) } }
                     Button("Remove", role: .destructive) { store.remove(trial.id) }
                 }
                 .padding(10)
+                if !trial.note.isEmpty && trial.state == .running {
+                    Text(trial.note).font(.callout).foregroundStyle(.orange).padding(.horizontal, 10).padding(.bottom, 8)
+                }
                 Divider()
                 if trial.state == .running, let folder = trial.pageFolder {
                     RepoWebView(source: .folder(folder)).id(trial.id)
-                } else if trial.state == .running, let port = trial.port {
-                    RepoWebView(source: .port(port)).id(trial.id)
+                } else if trial.state == .running, let port = trial.port, !showOutput {
+                    RepoWebView(source: .port(port)).id("\(trial.id)-\(port)")
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            if !trial.note.isEmpty { Text(trial.note).textSelection(.enabled) }
-                            if !trial.output.isEmpty { Text(trial.output).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
+                    OutputView(note: trial.state == .running ? "" : trial.note, output: trial.output)
+                    if trial.isTool && trial.state == .ready {
+                        Divider()
+                        HStack(spacing: 8) {
+                            TextField(trial.plan?.hint ?? "Type a command", text: $command)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.body, design: .monospaced))
+                                .onSubmit { send(trial) }
+                                .disabled(trial.busy)
+                            if trial.busy { Button("Stop") { store.stop(trial.id) } } else { Button("Run") { send(trial) }.disabled(command.trimmingCharacters(in: .whitespaces).isEmpty) }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
+                        .padding(10)
+                        Text("Commands run inside the seal, in this repository's folder: they cannot reach your files.")
+                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 8)
                     }
                 }
             }
         } else {
             Text("Paste a GitHub address above and press Run.").foregroundStyle(.secondary)
+        }
+    }
+
+    private func send(_ trial: Trial) {
+        store.type(command, to: trial.id)
+        command = ""
+    }
+
+    private func keep(_ trial: Trial) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Keep a copy here"
+        panel.message = "Choose where to put a copy of \(trial.repo) to work on."
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do { kept = try store.keepCopy(of: trial.id, in: destination).path }
+        catch { kept = "could not be copied: \(error.localizedDescription)" }
+    }
+}
+
+/// What a program printed, newest at the bottom, kept scrolled to the end.
+struct OutputView: View {
+    let note: String
+    let output: String
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !note.isEmpty { Text(note).textSelection(.enabled) }
+                    if !output.isEmpty { Text(output).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+            }
+            .onChange(of: output) { _ in proxy.scrollTo("end", anchor: .bottom) }
         }
     }
 }
@@ -157,13 +226,19 @@ final class FolderHandler: NSObject, WKURLSchemeHandler {
     private let base: String
     init(folder: URL) { base = folder.realPath.path }
 
-    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard let url = task.request.url else { return }
-        var file = URL(fileURLWithPath: base).appendingPathComponent(url.path.removingPercentEncoding ?? url.path)
+    /// The file a request is for, or nil when it is missing or outside the folder.
+    static func file(for path: String, in base: String) -> URL? {
+        var file = URL(fileURLWithPath: base).appendingPathComponent(path.removingPercentEncoding ?? path)
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory), isDirectory.boolValue { file.appendPathComponent("index.html") }
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         let real = file.realPath.path
-        guard real == base || real.hasPrefix(base + "/"), let data = FileManager.default.contents(atPath: real) else {
+        return real == base || real.hasPrefix(base + "/") ? URL(fileURLWithPath: real) : nil
+    }
+
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let url = task.request.url else { return }
+        guard let file = FolderHandler.file(for: url.path, in: base), let data = FileManager.default.contents(atPath: file.path) else {
             task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!)
             task.didFinish()
             return
@@ -178,25 +253,58 @@ final class FolderHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
 }
 
-/// Runs a local project folder through the engine with no window: copy, choose, seal, start, fetch, stop, remove.
-func selfTest(folder: URL) -> Int32 {
+/// Runs a local project folder through the engine with no window, the way a trial would: copy, choose, seal,
+/// install, start, fetch (a server) or run a command (a tool, with `--run`), stop, remove. Prints what happened.
+func selfTest(folder: URL, command: String?) -> Int32 {
     let id = "selftest-" + UUID().uuidString.lowercased()
     let trial = Engine.trialsRoot.appendingPathComponent(id, isDirectory: true)
-    defer { Engine.removeFolder(of: id) }
+    defer { Engine.removeFolder(of: id); Egress.stop() }
     do {
         try FileManager.default.createDirectory(at: trial, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: folder, to: trial.appendingPathComponent("src"))
         let project = trial.appendingPathComponent("src")
-        guard case .run(let kind, let why) = Engine.choosePlan(files: Engine.topFiles(of: project)) else { print("cannot run this folder"); return 1 }
-        print("plan: \(kind.rawValue). \(why)")
-        guard kind == .node else { print("page folder: \(project.path)"); return 0 }
-        let started = try Engine.startNode(trial: trial, folder: project) { _ in }
+        try FileManager.default.copyItem(at: folder, to: project)
+        guard case .plan(let plan) = Detect.detect(project, installed: Engine.installed) else { print("cannot run this folder"); return 1 }
+        print("plan: \(plan.stack), \(plan.kind). \(plan.why)")
+        var printed = ""
+        let lock = NSLock()
+        let collect: (String) -> Void = { text in lock.lock(); printed += text; lock.unlock() }
+        if plan.kind == "page" && plan.install == nil {
+            let found = plan.pageFolders.map { $0.isEmpty ? project : project.appendingPathComponent($0) }.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("index.html").path) }
+            guard let found, let index = FolderHandler.file(for: "/", in: found.realPath.path) else { print("no page found"); return 1 }
+            print(try String(contentsOf: index, encoding: .utf8))
+            print("outside link served: \(FolderHandler.file(for: "/leak.txt", in: found.realPath.path) != nil)")
+            return 0
+        }
+        let started = try Engine.startProgram(trial: trial, folder: project, plan: plan, installOnly: plan.kind != "server", onOutput: collect)
         defer { Engine.stop(started.process) }
-        var up = false
-        for _ in 0..<120 where !up && started.process.isRunning { up = Engine.answers(port: started.port); if !up { Thread.sleep(forTimeInterval: 1) } }
-        guard up else { print("did not start. output:\n" + ((try? String(contentsOf: started.log, encoding: .utf8)) ?? "")); return 1 }
-        let body = try String(contentsOf: URL(string: "http://127.0.0.1:\(started.port)/")!, encoding: .utf8)
-        print(body)
+        if plan.kind == "server" {
+            var port: Int?
+            for i in 0..<180 where port == nil && started.process.isRunning {
+                if Engine.answers(port: started.port) { port = started.port }
+                else if i % 3 == 2 { port = Engine.listening(started.process).map(\.port).first { Engine.answers(port: $0) } }
+                if port == nil { Thread.sleep(forTimeInterval: 1) }
+            }
+            guard let port else { print("did not start. output:\n\(printed)"); return 1 }
+            print("listens more widely than this Mac: \(Engine.listening(started.process).contains { $0.wide })")
+            print(try String(contentsOf: URL(string: "http://127.0.0.1:\(port)/")!, encoding: .utf8))
+            return 0
+        }
+        started.process.waitUntilExit()
+        guard started.process.terminationStatus == 0 else { print("install failed:\n\(printed)"); return 1 }
+        if plan.kind == "page" {
+            let found = plan.pageFolders.map { project.appendingPathComponent($0) }.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("index.html").path) }
+            guard let found else { print("built, but no page found"); return 1 }
+            print(try String(contentsOf: found.appendingPathComponent("index.html"), encoding: .utf8))
+            return 0
+        }
+        print("ready. hint: \(plan.hint ?? "")")
+        if let command {
+            lock.lock(); printed = ""; lock.unlock()
+            let typed = try Engine.runSealed(trial: trial, folder: project, tools: plan.tools, command: command, onOutput: collect)
+            typed.process.waitUntilExit()
+            Thread.sleep(forTimeInterval: 0.2)
+            print(printed, terminator: "")
+        }
         return 0
     } catch {
         print("failed: \(error.localizedDescription)")

@@ -1,7 +1,7 @@
 // The part that fetches a repository and runs it directly on this Mac, with no machine under it.
-// A plain web page is shown from its files. A Node project runs as a Mac program inside macOS's own sandbox
-// (sandbox-exec): it can read and write its own folder, cannot read anything else under /Users, cannot write
-// anywhere else, and cannot connect to this Mac's own services. The same rules as src/native.ts in the web app.
+// A plain web page is shown from its files. Anything else is a Mac program started inside macOS's own sandbox
+// (sandbox-exec): see `sealProfile` for what the seal refuses. How to run a given repository is decided in
+// Detect.swift. The same rules as src/native.ts in the web app.
 import Foundation
 
 extension URL {
@@ -12,13 +12,6 @@ extension URL {
         defer { free(resolved) }
         return URL(fileURLWithPath: String(cString: resolved))
     }
-}
-
-enum RunKind: String { case page, node }
-
-enum Plan {
-    case run(RunKind, why: String)
-    case cannot(String)
 }
 
 struct RepoRef {
@@ -63,25 +56,6 @@ struct Engine {
         return base.appendingPathComponent("Coolimac/trials", isDirectory: true)
     }
 
-    /// What can run directly on a Mac, from the names of the files at the top of the repository.
-    static func choosePlan(files: [String]) -> Plan {
-        let has: (String) -> Bool = { files.contains($0) }
-        if has("package.json") { return .run(.node, why: "A Node project (package.json). It runs as a Mac program, sealed by macOS.") }
-        if has("index.html") { return .run(.page, why: "A plain web page (index.html). Its files are shown as they are.") }
-        if has("requirements.txt") || has("pyproject.toml") || has("Cargo.toml") || has("go.mod") {
-            return .cannot("It is a Python, Rust or Go project. Running those directly on the Mac is not built yet.")
-        }
-        if has("Dockerfile") || ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"].contains(where: has) {
-            return .cannot("It only says how to run in Docker, which needs a Linux machine. This app does not use one.")
-        }
-        return .cannot("There is no web page or project file at the top of this repository, so there is no known way to run it.")
-    }
-
-    static func topFiles(of folder: URL) -> [String] {
-        let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
-        return items.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }.map { $0.lastPathComponent }
-    }
-
     // MARK: GitHub
 
     struct Facts { let branch: String; let licence: String? }
@@ -118,10 +92,12 @@ struct Engine {
         guard tar.terminationStatus == 0 else { throw EngineError.message("The download could not be unpacked.") }
     }
 
-    // MARK: the seal
+    // MARK: the programs on this Mac a repository may need
 
-    /// Where Node is on this Mac (bin/, lib/), with links resolved, found through the user's login shell.
-    static func nodeHome() -> URL? {
+    private static let home = FileManager.default.homeDirectoryForCurrentUser.path
+
+    /// Where Node is on this Mac, found once through the user's login shell (a version manager keeps it out of the usual places).
+    private static let shellNodeDir: String? = {
         let which = Process()
         which.executableURL = URL(fileURLWithPath: "/bin/zsh")
         which.arguments = ["-lic", "command -v node"]
@@ -133,24 +109,72 @@ struct Engine {
         let found = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
             .split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
         guard found.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: found) else { return nil }
-        return URL(fileURLWithPath: found).realPath.deletingLastPathComponent().deletingLastPathComponent()
+        return URL(fileURLWithPath: found).deletingLastPathComponent().path
+    }()
+
+    private static var search: [String] {
+        var dirs = ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.cargo/bin", "\(home)/.bun/bin", "\(home)/.deno/bin", "\(home)/.local/bin", "/usr/bin", "/bin"]
+        if let node = ProcessInfo.processInfo.environment["COOLIMAC_NODE_DIR"] ?? shellNodeDir { dirs.insert(node, at: 0) }
+        return dirs
     }
 
+    /// Where a program is on this Mac, or nil.
+    static func toolPath(_ name: String) -> String? {
+        guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-" }) else { return nil }
+        for d in search {
+            var isDir: ObjCBool = false
+            let p = "\(d)/\(name)"
+            if FileManager.default.fileExists(atPath: p, isDirectory: &isDir), !isDir.boolValue { return p }
+        }
+        return nil
+    }
+
+    /// Whether a program is on this Mac. COOLIMAC_TOOLS (a comma-separated list) pins the answer, for the parity test.
+    static func installed(_ name: String) -> Bool {
+        if let pinned = ProcessInfo.processInfo.environment["COOLIMAC_TOOLS"] { return pinned.split(separator: ",").map(String.init).contains(name) }
+        return toolPath(name) != nil
+    }
+
+    /// The folders under the home folder a sealed program must be able to read to run these programs. Never the
+    /// whole of a tool's home: `~/.cargo` holds a login token.
+    static func toolFolders(_ tools: [String]) -> [String] {
+        var out = Set<String>()
+        var seen = Set<String>()
+        for t in ["node"] + tools where seen.insert(t).inserted {
+            guard let p = toolPath(t) else { continue }
+            let real = URL(fileURLWithPath: p).realPath.path
+            if real.hasPrefix(home + "/") {
+                let parent = URL(fileURLWithPath: real).deletingLastPathComponent()
+                out.insert(t == "node" ? parent.deletingLastPathComponent().path : parent.path)
+            }
+            let dir = URL(fileURLWithPath: p).deletingLastPathComponent().path
+            if p != real && dir.hasPrefix(home + "/") { out.insert(dir) }
+            if t == "cargo" && FileManager.default.fileExists(atPath: "\(home)/.rustup") { out.insert(URL(fileURLWithPath: "\(home)/.rustup").realPath.path) }
+        }
+        return out.sorted()
+    }
+
+    // MARK: the seal
+
     /// The seal, as a macOS sandbox profile. What a sealed program cannot do:
-    /// - read anything under /Users or /Volumes, or other programs' temporary files, except its own folder and Node;
+    /// - read anything under /Users or /Volumes, or other programs' temporary files, except its own folder and the
+    ///   programs it needs (`readable`);
     /// - write anywhere except its own folder;
     /// - talk to the Mac's own services (the clipboard, launching other apps, the screen, the keychain, settings,
     ///   background jobs): every such request is refused except the few a program needs to run at all;
     /// - see or signal other programs;
     /// - make any outgoing connection except to the app's proxy (Egress), which passes only public internet addresses.
-    /// It may listen on its own port. Later rules win over earlier ones. The same text as src/native.ts writes.
-    static func sealProfile(trial: URL, nodeHome: URL, proxyPort: Int) -> String {
+    /// What the seal cannot do: stop a program from listening on every network address (tested: no sandbox rule
+    /// does). Node and Python programs are made to listen on this Mac only by `loopbackHooks`; for any other
+    /// program `listening` reports when it listens more widely, and the trial says so.
+    /// Later rules win over earlier ones. The same text as src/native.ts writes.
+    static func sealProfile(trial: URL, proxyPort: Int, readable: [String]) -> String {
         let quoted: (String) -> String = { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
-        // Node walks down from the top of the disk to find itself and its program, so it must be able to see that
-        // each folder on the way exists (their names only, never what is in them).
+        // A program walks down from the top of the disk to find itself, so it must be able to see that each folder
+        // on the way exists (their names only, never what is in them).
         var ancestors: [String] = []
-        for start in [trial, nodeHome] {
-            var p = start.deletingLastPathComponent()
+        for start in [trial.path] + readable {
+            var p = URL(fileURLWithPath: start).deletingLastPathComponent()
             while p.path != "/" && !p.path.isEmpty { if !ancestors.contains(p.path) { ancestors.append(p.path) }; p = p.deletingLastPathComponent() }
         }
         return [
@@ -158,11 +182,11 @@ struct Engine {
             "(allow default)",
             "(deny file-read* (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/private/var/tmp\") (subpath \"/Library/Keychains\") (subpath \"/private/var/db/dslocal\"))",
             "(allow file-read-metadata \(ancestors.map { "(literal \(quoted($0)))" }.joined(separator: " ")))",
-            "(allow file-read* (subpath \(quoted(trial.path))) (subpath \(quoted(nodeHome.path))))",
+            "(allow file-read* (subpath \(quoted(trial.path)))\(readable.map { " (subpath \(quoted($0)))" }.joined()))",
             "(deny file-write* (subpath \"/\"))",
             "(allow file-write* (subpath \(quoted(trial.path))) (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))",
             "(deny mach-lookup)",
-            "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\") (global-name \"com.apple.system.notification_center\") (global-name \"com.apple.logd\") (global-name \"com.apple.system.logger\") (global-name \"com.apple.diagnosticd\"))",
+            "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\") (global-name \"com.apple.system.notification_center\") (global-name \"com.apple.logd\") (global-name \"com.apple.system.logger\") (global-name \"com.apple.diagnosticd\") (global-name \"com.apple.trustd\") (global-name \"com.apple.trustd.agent\"))",
             "(deny appleevent-send)",
             "(deny signal (target others))",
             "(deny process-info* (target others))",
@@ -170,6 +194,69 @@ struct Engine {
             "(allow network-outbound (remote ip \"localhost:\(proxyPort)\"))",
             "",
         ].joined(separator: "\n")
+    }
+
+    /// Everything a sealed program is given: where its tools are, a home and caches of its own inside its folder,
+    /// its port, and the proxy.
+    static func sealedEnv(trial: URL, tools: [String], port: Int, proxy: Int) -> [String: String] {
+        var bins: [String] = []
+        for t in ["node"] + tools { if let p = toolPath(t) { let d = URL(fileURLWithPath: p).deletingLastPathComponent().path; if !bins.contains(d) { bins.append(d) } } }
+        let inside: (String) -> String = { trial.appendingPathComponent($0).path }
+        let proxyURL = "http://127.0.0.1:\(proxy)"
+        var env: [String: String] = [
+            "PATH": (bins + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]).joined(separator: ":"),
+            "HOME": inside("home"), "TMPDIR": inside("tmp"), "XDG_CACHE_HOME": inside("cache"), "XDG_CONFIG_HOME": inside("home/.config"), "XDG_DATA_HOME": inside("home/.local/share"),
+            "PORT": String(port), "HOST": "127.0.0.1", "NODE_ENV": "production", "CI": "true", "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
+            "npm_config_cache": inside("cache/npm"), "npm_config_update_notifier": "false", "COREPACK_HOME": inside("cache/corepack"),
+            "BUN_INSTALL_CACHE_DIR": inside("cache/bun"), "DENO_DIR": inside("cache/deno"), "NEXT_TELEMETRY_DISABLED": "1", "ASTRO_TELEMETRY_DISABLED": "1",
+            "PIP_CACHE_DIR": inside("cache/pip"), "PIP_DISABLE_PIP_VERSION_CHECK": "1", "UV_CACHE_DIR": inside("cache/uv"), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
+            "GOPATH": inside("cache/go"), "GOCACHE": inside("cache/go-build"), "GOMODCACHE": inside("cache/go/pkg/mod"), "GOFLAGS": "-mod=mod", "GOTOOLCHAIN": "local",
+            "CARGO_HOME": inside("cache/cargo"), "CARGO_TERM_COLOR": "never",
+            // Package managers and most programs reach the internet through the app's proxy with these.
+            "HTTP_PROXY": proxyURL, "HTTPS_PROXY": proxyURL, "http_proxy": proxyURL, "https_proxy": proxyURL, "ALL_PROXY": proxyURL,
+            "npm_config_proxy": proxyURL, "npm_config_https_proxy": proxyURL, "NODE_USE_ENV_PROXY": "1", "NO_PROXY": "", "no_proxy": "",
+        ]
+        if tools.contains("cargo") && FileManager.default.fileExists(atPath: "\(home)/.rustup") { env["RUSTUP_HOME"] = URL(fileURLWithPath: "\(home)/.rustup").realPath.path }
+        if tools.contains("pnpm") { env["npm_config_store_dir"] = inside("cache/pnpm-store") }
+        return env
+    }
+
+    /// Two small files written into a trial's folder that make Node and Python programs listen on this Mac only
+    /// (127.0.0.1) when they ask for every address. They are the app's own; nothing of the repository.
+    private static let nodeHook = """
+    import net from 'node:net';
+    const wide = (h) => h === undefined || h === null || h === '' || h === '0.0.0.0' || h === '::' || h === '::0';
+    const listen = net.Server.prototype.listen;
+    net.Server.prototype.listen = function (...args) {
+      const a = args[0];
+      if (a && typeof a === 'object' && !('path' in a) && !('fd' in a) && !('handle' in a)) { if (wide(a.host)) args[0] = { ...a, host: '127.0.0.1' }; }
+      else if (typeof a === 'number' || (typeof a === 'string' && /^\\d+$/.test(a))) {
+        if (typeof args[1] === 'string') { if (wide(args[1])) args[1] = '127.0.0.1'; }
+        else args.splice(1, 0, '127.0.0.1');
+      }
+      return listen.apply(this, args);
+    };
+
+    """
+    private static let pythonHook = """
+    import socket as _s
+    _bind = _s.socket.bind
+    def _loopback(self, address):
+        if self.family == _s.AF_INET and isinstance(address, tuple) and address[0] in ('', '0.0.0.0'):
+            address = ('127.0.0.1',) + tuple(address[1:])
+        elif self.family == _s.AF_INET6 and isinstance(address, tuple) and address[0] in ('', '::'):
+            address = ('::1',) + tuple(address[1:])
+        return _bind(self, address)
+    _s.socket.bind = _loopback
+
+    """
+    private static func loopbackHooks(_ real: URL) throws -> [String: String] {
+        let dir = real.appendingPathComponent("hooks")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try nodeHook.write(to: dir.appendingPathComponent("loopback.mjs"), atomically: true, encoding: .utf8)
+        try pythonHook.write(to: dir.appendingPathComponent("sitecustomize.py"), atomically: true, encoding: .utf8)
+        // As a file address, so a space in the folder's name ("Application Support") does not split the setting in two.
+        return ["NODE_OPTIONS": "--import=\(dir.appendingPathComponent("loopback.mjs").absoluteString)", "PYTHONPATH": dir.path]
     }
 
     static func freePort() -> Int {
@@ -198,56 +285,41 @@ struct Engine {
 
     struct Started { let process: Process; let port: Int; let log: URL }
 
-    /// Installs and starts a Node project inside the seal. `folder` is the project's folder inside `<trial>/src`.
-    static func startNode(trial: URL, folder: URL, onOutput: @escaping (String) -> Void) throws -> Started {
-        guard let home = nodeHome() else { throw EngineError.message("Node was not found on this Mac. Install Node, then try again.") }
-        let real = trial.realPath
-        let src = folder.realPath
-        guard src.path == real.appendingPathComponent("src").path || src.path.hasPrefix(real.appendingPathComponent("src").path + "/") else {
-            throw EngineError.message("That folder is not inside the repository.")
-        }
-        let fm = FileManager.default
-        for d in ["home", "tmp", "npm-cache"] { try fm.createDirectory(at: real.appendingPathComponent(d), withIntermediateDirectories: true) }
+    private static func prepare(trial: URL, tools: [String]) throws -> (real: URL, profile: URL, proxy: Int) {
         let proxy = try Egress.start()
+        let real = trial.realPath
+        for d in ["home", "tmp", "cache"] { try FileManager.default.createDirectory(at: real.appendingPathComponent(d), withIntermediateDirectories: true) }
         let profile = real.appendingPathComponent("seal.sb")
-        try sealProfile(trial: real, nodeHome: home, proxyPort: proxy).write(to: profile, atomically: true, encoding: .utf8)
-        let log = real.appendingPathComponent("output.log")
-        fm.createFile(atPath: log.path, contents: nil)
+        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools)).write(to: profile, atomically: true, encoding: .utf8)
+        return (real, profile, proxy)
+    }
 
-        let packageData = try Data(contentsOf: src.appendingPathComponent("package.json"))
-        let package = (try? JSONSerialization.jsonObject(with: packageData)) as? [String: Any] ?? [:]
-        let scripts = package["scripts"] as? [String: String] ?? [:]
-        let start: String
-        if scripts["start"] != nil { start = "npm start" }
-        else if let main = package["main"] as? String { start = "node '\(main.replacingOccurrences(of: "'", with: "'\\''"))'" }
-        else if fm.fileExists(atPath: src.appendingPathComponent("server.js").path) { start = "node server.js" }
-        else if fm.fileExists(atPath: src.appendingPathComponent("index.js").path) { start = "node index.js" }
-        else { throw EngineError.message("Its package.json has no start script, so there is nothing to start.") }
-        let build = scripts["build"] != nil ? " && npm run build" : ""
+    private static func projectFolder(_ real: URL, _ folder: URL) throws -> URL {
+        let src = folder.realPath
+        let top = real.appendingPathComponent("src").path
+        guard src.path == top || src.path.hasPrefix(top + "/") else { throw EngineError.message("That folder is not inside the repository.") }
+        return src
+    }
+
+    /// Starts a shell command inside the seal, in the project's folder. Its output is appended to `<trial>/output.log`
+    /// and handed to `onOutput`. perl gives it a session of its own, so stopping it stops everything it started.
+    static func runSealed(trial: URL, folder: URL, tools: [String], command: String, onOutput: @escaping (String) -> Void) throws -> Started {
+        let (real, profile, proxy) = try prepare(trial: trial, tools: tools)
+        let src = try projectFolder(real, folder)
         let port = freePort()
-        let command = "echo '[installing]' && npm install --no-audit --no-fund\(build) && echo '[starting on port \(port)]' && exec \(start)"
-
-        // perl gives the program a session of its own, so stopping it stops everything it started.
+        let log = real.appendingPathComponent("output.log")
+        if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
         process.arguments = ["-e", "use POSIX; POSIX::setsid(); exec @ARGV or die $!;", "/usr/bin/sandbox-exec", "-f", profile.path, "/bin/sh", "-c", command]
         process.currentDirectoryURL = src
-        process.environment = [
-            "PATH": "\(home.appendingPathComponent("bin").path):/usr/bin:/bin",
-            "HOME": real.appendingPathComponent("home").path,
-            "TMPDIR": real.appendingPathComponent("tmp").path,
-            "npm_config_cache": real.appendingPathComponent("npm-cache").path,
-            "PORT": String(port), "HOST": "127.0.0.1", "NODE_ENV": "production", "CI": "true",
-            // Package managers and most programs reach the internet through the app's proxy with these.
-            "HTTP_PROXY": "http://127.0.0.1:\(proxy)", "HTTPS_PROXY": "http://127.0.0.1:\(proxy)", "http_proxy": "http://127.0.0.1:\(proxy)", "https_proxy": "http://127.0.0.1:\(proxy)",
-            "ALL_PROXY": "http://127.0.0.1:\(proxy)", "npm_config_proxy": "http://127.0.0.1:\(proxy)", "npm_config_https_proxy": "http://127.0.0.1:\(proxy)",
-            "NODE_USE_ENV_PROXY": "1", "NO_PROXY": "", "no_proxy": "",
-        ]
+        process.environment = sealedEnv(trial: real, tools: tools, port: port, proxy: proxy).merging(try loopbackHooks(real)) { $1 }
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
         process.standardInput = FileHandle.nullDevice
         let handle = try FileHandle(forWritingTo: log)
+        handle.seekToEndOfFile()
         pipe.fileHandleForReading.readabilityHandler = { h in
             let data = h.availableData
             if data.isEmpty { h.readabilityHandler = nil; try? handle.close(); return }
@@ -256,6 +328,38 @@ struct Engine {
         }
         try process.run()
         return Started(process: process, port: port, log: log)
+    }
+
+    /// Runs a plan's install step and then its start command, inside the seal. `installOnly` stops after installing
+    /// (a page that has to be built, or a tool).
+    static func startProgram(trial: URL, folder: URL, plan: RunPlan, installOnly: Bool, onOutput: @escaping (String) -> Void) throws -> Started {
+        var steps: [String] = []
+        if let install = plan.install { steps.append("echo \"[installing]\" && \(install)") }
+        if !installOnly, let start = plan.start { steps.append("echo \"[starting]\" && \(start)") }
+        if steps.isEmpty { steps.append("true") }
+        return try runSealed(trial: trial, folder: folder, tools: plan.tools, command: steps.joined(separator: " && "), onOutput: onOutput)
+    }
+
+    /// What the program and everything it started are listening on, read from outside the seal: each port, and
+    /// whether it listens on every network address (reachable by other devices) or on this Mac only.
+    static func listening(_ process: Process) -> [(port: Int, wide: Bool)] {
+        let lsof = Process()
+        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        lsof.arguments = ["-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-g", String(process.processIdentifier), "-Fn"]
+        let pipe = Pipe()
+        lsof.standardOutput = pipe
+        lsof.standardError = Pipe()
+        guard (try? lsof.run()) != nil else { return [] }
+        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        lsof.waitUntilExit()
+        var found: [Int: Bool] = [:]
+        for line in text.split(separator: "\n") where line.hasPrefix("n") {
+            guard let colon = line.lastIndex(of: ":"), let port = Int(line[line.index(after: colon)...]) else { continue }
+            let host = String(line[line.index(after: line.startIndex)..<colon])
+            let local = host == "127.0.0.1" || host == "[::1]" || host == "localhost"
+            found[port] = (found[port] ?? false) || !local
+        }
+        return found.map { (port: $0.key, wide: $0.value) }.sorted { $0.port < $1.port }
     }
 
     /// Stops a sealed program and everything it started.

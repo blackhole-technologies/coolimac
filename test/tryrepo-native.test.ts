@@ -120,7 +120,8 @@ func main() {
     return realFetch(input, init);
   }) as typeof fetch;
 
-  boot({ dataDir: mkdtempSync(join(tmpdir(), 'coolify-test-')), fake: true });
+  // A space in the folder's name, as the real data folder has ("Application Support").
+  boot({ dataDir: mkdtempSync(join(tmpdir(), 'coolify test ')), fake: true });
   registerRootUser('Owner', 'owner@example.com', 'password123');
 });
 
