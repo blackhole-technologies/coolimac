@@ -159,17 +159,23 @@ async function projectsPage(): Promise<void> {
 // Try a repo (sealed-engine plan, step E): paste a GitHub address, see it run in the engine machine, remove it when done.
 async function tryPage(): Promise<void> {
   const trials: any[] = await ui('GET', '/trials');
-  const STATE: Record<string, string> = { building: 'Building', running: 'Running', exited: 'Ran and stopped', failed: 'Failed', cannot: 'Cannot run here' };
+  const STATE: Record<string, string> = { building: 'Working', running: 'Running', ready: 'Ready: type to it in its terminal', exited: 'Ran and stopped', failed: 'Failed', cannot: 'Cannot run here' };
   const rows = trials.map((t) => `<tr><td><div><a href="https://github.com/${esc(t.repo)}" target="_blank" rel="noreferrer">${esc(t.repo)}</a>${t.directory !== '/' ? ` <span class="dim mono">${esc(t.directory)}</span>` : ''}</div><div class="dim">${esc(t.why ?? '')}${t.licence ? ` Licence: ${esc(t.licence)}.` : ' No licence was found.'}</div></td>
     <td><div>${esc(STATE[t.state] ?? t.state)}</div>${t.note ? `<div class="dim" style="max-width:420px;white-space:normal">${esc(t.note)}</div>` : ''}</td>
-    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.output ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/output" target="_blank" rel="noreferrer">Output</a>` : ''} <button class="btn small danger" data-remove="${esc(t.uuid)}">Remove</button></td></tr>`);
+    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.output ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/output" target="_blank" rel="noreferrer">Output</a>` : ''} ${t.terminal ? `<button class="btn small" data-terminal="${esc(t.uuid)}" data-name="${esc(t.repo)}">Terminal</button>` : ''} <button class="btn small danger" data-remove="${esc(t.uuid)}">Remove</button></td></tr>`);
   shell({ title: 'Try a repo', content:
     card('Try a repo', `<form id="try" class="stack"><p class="dim" style="margin:0">Paste the address of a public GitHub repository. It runs directly on this Mac, sealed by macOS so it cannot reach your files. No Docker and no Linux machine is used. Respecting its licence is up to you.</p><div class="row" style="gap:8px"><input name="url" placeholder="https://github.com/owner/name" style="flex:1" autocomplete="off" required><button class="btn primary">Try it</button></div></form>`)
-    + card('Tried repos', table(['Repository', 'State', ''], rows, 'Nothing is being tried.')) });
+    + card('Tried repos', table(['Repository', 'State', ''], rows, 'Nothing is being tried.'))
+    + '<div data-session></div>' });
+  for (const b of app.querySelectorAll<HTMLElement>('[data-terminal]')) b.addEventListener('click', () => {
+    for (const c of cleanup.splice(0)) c();
+    $('[data-session]').innerHTML = `<div class="card"><div class="head"><h2>Terminal</h2><span class="dim">${esc(b.dataset.name ?? '')}, sealed: it cannot reach your files</span></div><div class="term" data-term></div></div>`;
+    void openTerminal('', null, b.dataset.terminal);
+  });
   const f = $('#try') as HTMLFormElement;
   f.addEventListener('submit', (e) => { e.preventDefault(); void act(() => ui('POST', '/trials', formData(f))).then(() => render()); });
   for (const b of app.querySelectorAll<HTMLElement>('[data-remove]')) b.addEventListener('click', () => confirmModal('Remove', 'Stop it and remove its containers, image and files from the machine?', 'Remove', async () => { await ui('DELETE', `/trials/${b.dataset.remove}`); void render(); }));
-  if (trials.some((t) => t.state === 'building')) { const timer = setTimeout(() => { if (location.pathname === '/try' && !(document.activeElement instanceof HTMLInputElement && document.activeElement.value)) void render(true); }, 4000); cleanup.push(() => clearTimeout(timer)); }
+  if (trials.some((t) => t.state === 'building')) { const timer = setTimeout(() => { if ((location.pathname === '/try' || location.pathname === '/') && !document.querySelector('[data-term]') && !(document.activeElement instanceof HTMLInputElement && document.activeElement.value)) void render(true); }, 4000); cleanup.push(() => clearTimeout(timer)); }
 }
 
 async function projectPage(uuid: string): Promise<void> {
@@ -325,12 +331,12 @@ function terminalCard(serverUuid: string, container: string | null): string {
   return `<div class="card"><div class="head"><h2>Terminal</h2><span class="dim">${esc(container ?? 'server shell')}</span></div><div class="term" data-term></div></div>`;
 }
 
-async function openTerminal(serverUuid: string, container: string | null): Promise<void> {
+async function openTerminal(serverUuid: string, container: string | null, trialUuid?: string): Promise<void> {
   const el = $('[data-term]'); if (!el) return;
   const term = new Terminal({ fontFamily: 'Geist Mono, ui-monospace, Menlo, monospace', fontSize: 12.5, cursorBlink: true, theme: { background: '#0a0a0a' } });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit); term.open(el); fit.fit();
-  const { id } = await ui('POST', '/terminal', { server_uuid: serverUuid, container, cols: term.cols, rows: term.rows });
+  const { id } = await ui('POST', '/terminal', trialUuid ? { trial_uuid: trialUuid, cols: term.cols, rows: term.rows } : { server_uuid: serverUuid, container, cols: term.cols, rows: term.rows });
   const es = new EventSource(`/ui/terminal/${id}/stream`);
   es.addEventListener('data', (e) => term.write(JSON.parse((e as MessageEvent).data)));
   // Keystrokes are sent in order: each POST waits for the previous one.

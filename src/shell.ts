@@ -100,6 +100,12 @@ export async function spawnPty(server: Server, command: string, cols = 120, rows
   return pty.spawn('ssh', [...sshArgs(server, { tty: true }), command], { ...base, env: { ...process.env, TERM: 'xterm-256color' } });
 }
 
+/** Starts a program on this Mac inside a real pseudo-terminal. Used for a trial's sealed shell; the program is the sandbox, never a bare shell. */
+export async function spawnLocalPty(file: string, args: string[], opts: { cwd: string; env: Record<string, string>; cols?: number; rows?: number }): Promise<PtyProcess> {
+  const pty = await loadPty();
+  return pty.spawn(file, args, { name: 'xterm-256color', cols: opts.cols ?? 120, rows: opts.rows ?? 32, cwd: opts.cwd, env: opts.env });
+}
+
 export function run(server: Server, command: string, opts: ExecOptions = {}): Promise<ExecResult> {
   return new Promise((resolve) => {
     const child = spawnOn(server, command, { fresh: opts.fresh });

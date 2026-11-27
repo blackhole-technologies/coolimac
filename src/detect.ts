@@ -1,0 +1,207 @@
+// Works out how to run a repository directly on a Mac from its files: what kind of thing it is, how to install
+// it, how to start it, and whether it shows a page or is a tool you type to. Nothing here runs anything.
+// The native app's Detect.swift follows this file rule for rule; `test/plan-parity.test.ts` holds them together.
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+export type Stack = 'page' | 'node' | 'python' | 'go' | 'rust';
+
+export interface RunPlan {
+  stack: Stack;
+  /** page: files are shown as they are. server: a program that opens a page on $PORT. tool: a program you type to. */
+  kind: 'page' | 'server' | 'tool';
+  why: string;
+  /** Shell run once, sealed, in the project's folder. */
+  install: string | null;
+  /** Shell that starts the program, sealed. It is given $PORT and $HOST. Null for a page and for a tool with nothing to start. */
+  start: string | null;
+  /** For a page: the folders (inside the project) to look in for index.html, first match wins. '' is the project folder itself. */
+  pageFolders: string[];
+  /** The programs it needs on this Mac. */
+  tools: string[];
+  /** For a tool: the command to suggest in its terminal. */
+  hint: string | null;
+}
+export interface NoPlan { cannot: string; }
+
+const read = (dir: string, f: string): string | null => { try { return readFileSync(join(dir, f), 'utf8'); } catch { return null; } };
+const has = (dir: string, f: string): boolean => existsSync(join(dir, f));
+const isFile = (dir: string, f: string): boolean => { try { return statSync(join(dir, f)).isFile(); } catch { return false; } };
+const firstOf = (dir: string, names: string[]): string | null => names.find((n) => isFile(dir, n)) ?? null;
+
+const PAGE_OUTPUT = ['dist', 'build', 'out', '_site', 'public'];
+const COMPOSE = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
+
+// ---------- Node
+
+interface Pkg { name?: string; scripts?: Record<string, string>; main?: string; bin?: string | Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; }
+
+function detectNode(dir: string, installed: (tool: string) => boolean): RunPlan | null {
+  const raw = read(dir, 'package.json');
+  if (raw === null) return null;
+  let pkg: Pkg = {};
+  try { pkg = JSON.parse(raw) as Pkg; } catch { /* a broken package.json still installs or fails with npm's own message */ }
+  const scripts = pkg.scripts ?? {};
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+
+  // The package manager the repository itself uses, when this Mac has it; npm otherwise.
+  let pm = 'npm';
+  if (has(dir, 'pnpm-lock.yaml') && installed('pnpm')) pm = 'pnpm';
+  else if ((has(dir, 'bun.lockb') || has(dir, 'bun.lock')) && installed('bun')) pm = 'bun';
+  else if (has(dir, 'yarn.lock') && installed('yarn')) pm = 'yarn';
+  const install = pm === 'npm' ? 'npm install --no-audit --no-fund' : `${pm} install`;
+  const run = (s: string): string => `${pm} run ${s}`;
+  // npm hands a script only the arguments after `--`; the others pass them straight on.
+  const runWith = (s: string, args: string): string => `${run(s)} ${pm === 'npm' ? '-- ' : ''}${args}`;
+  const tools = pm === 'npm' ? ['node'] : ['node', pm];
+  const base = { stack: 'node' as const, pageFolders: [], tools, hint: null };
+
+  const body = (s: string): string => scripts[s] ?? '';
+  const uses = (name: string, s: string): boolean => new RegExp(`(^|[\\s&|;/])${name}(\\s|$)`).test(body(s)) || name in deps;
+  const flags = (s: string): string | null => {
+    if (uses('vite', s) && !('next' in deps)) return '--host $HOST --port $PORT';
+    if (/(^|[\s&|;/])next(\s|$)/.test(body(s))) return '-H $HOST -p $PORT';
+    if (/(^|[\s&|;/])astro(\s|$)/.test(body(s))) return '--host $HOST --port $PORT';
+    if (/(^|[\s&|;/])(nuxt|nuxi)(\s|$)/.test(body(s))) return '--host $HOST --port $PORT';
+    if (/\bng\s+serve\b/.test(body(s))) return '--host $HOST --port $PORT';
+    return null; // most servers read $PORT themselves
+  };
+  const server = (s: string, why: string, build: boolean): RunPlan => {
+    const f = flags(s);
+    return { ...base, kind: 'server', why, install: build && scripts.build ? `${install} && ${run('build')}` : install, start: f ? runWith(s, f) : run(s) };
+  };
+
+  if (scripts.start) return server('start', `A Node project. It is started with its own "start" script, using ${pm}.`, !/\bbuild\b/.test(`${scripts.prestart ?? ''} ${scripts.postinstall ?? ''} ${scripts.prepare ?? ''}`));
+  if (scripts.dev) return server('dev', `A Node project with no "start" script. It is started with its "dev" script, using ${pm}.`, false);
+  if (scripts.serve) return server('serve', `A Node project. It is started with its "serve" script, using ${pm}.`, false);
+  if (scripts.preview && scripts.build) return server('preview', `A Node project. It is built, then started with its "preview" script, using ${pm}.`, true);
+  if (scripts.build) return { ...base, kind: 'page', why: `A Node project that builds a web page. It is built with ${pm}, and the page it builds is shown.`, install: `${install} && ${run('build')}`, start: null, pageFolders: PAGE_OUTPUT };
+  if (pkg.bin) {
+    const name = typeof pkg.bin === 'string' ? (pkg.name ?? 'tool').split('/').pop()! : Object.keys(pkg.bin)[0] ?? 'tool';
+    const file = typeof pkg.bin === 'string' ? pkg.bin : Object.values(pkg.bin)[0] ?? '';
+    return { ...base, kind: 'tool', why: 'A Node command-line tool. It is installed, and you type to it in its terminal.', install, start: null, hint: `node ${file} --help   (the tool is "${name}")` };
+  }
+  const entry = pkg.main && isFile(dir, pkg.main) ? pkg.main : firstOf(dir, ['server.js', 'index.js', 'app.js', 'main.js']);
+  if (entry) return { ...base, kind: 'server', why: `A Node project with no scripts. It is started by running ${entry}.`, install, start: `node ${entry}` };
+  if (isFile(dir, 'index.html')) return null; // a page that only happens to carry a package.json
+  return { ...base, kind: 'tool', why: 'A Node project with nothing to start. It is installed, and you can look around in its terminal.', install, start: null, hint: 'ls' };
+}
+
+// ---------- Python
+
+function detectPython(dir: string, installed: (tool: string) => boolean): RunPlan | null {
+  const pyproject = read(dir, 'pyproject.toml');
+  const requirements = read(dir, 'requirements.txt');
+  const scriptFile = firstOf(dir, ['manage.py', 'app.py', 'main.py', 'server.py', 'run.py']);
+  if (pyproject === null && requirements === null && !isFile(dir, 'setup.py') && !scriptFile) return null;
+  const uv = installed('uv');
+  const tools = uv ? ['python3', 'uv'] : ['python3'];
+  const venv = uv ? 'uv venv -q .venv' : 'python3 -m venv .venv';
+  const pip = uv ? 'uv pip install -q --python .venv/bin/python' : '.venv/bin/python -m pip install -q';
+  const steps = [venv];
+  if (requirements !== null) steps.push(`${pip} -r requirements.txt`);
+  if (pyproject !== null || isFile(dir, 'setup.py')) steps.push(`${pip} -e . || ${pip} .`);
+  const install = steps.join(' && ');
+  const py = '.venv/bin/python';
+  const wants = `${pyproject ?? ''}\n${requirements ?? ''}`.toLowerCase();
+  const base = { stack: 'python' as const, install, pageFolders: [], tools, hint: null };
+  const server = (start: string, why: string): RunPlan => ({ ...base, kind: 'server', why, start });
+  const module = (f: string): string => f.replace(/\.py$/, '');
+  const source = (f: string): string => read(dir, f) ?? '';
+  const candidates = ['main.py', 'app.py', 'server.py', 'api.py', 'run.py', 'wsgi.py', 'asgi.py'].filter((f) => isFile(dir, f));
+
+  if (isFile(dir, 'manage.py')) return server(`${py} manage.py runserver $HOST:$PORT`, 'A Django project. It is started with its manage.py.');
+  if (/\bstreamlit\b/.test(wants)) {
+    const f = firstOf(dir, ['streamlit_app.py', 'app.py', 'main.py']);
+    if (f) return server(`.venv/bin/streamlit run ${f} --server.address $HOST --server.port $PORT --server.headless true`, 'A Streamlit app.');
+  }
+  if (/\bgradio\b/.test(wants)) {
+    const f = firstOf(dir, ['app.py', 'main.py', 'demo.py']);
+    if (f) return server(`GRADIO_SERVER_NAME=$HOST GRADIO_SERVER_PORT=$PORT ${py} ${f}`, 'A Gradio app.');
+  }
+  const asgi = candidates.find((f) => /\b(\w+)\s*=\s*(FastAPI|Starlette|Litestar|Quart)\s*\(/.test(source(f)));
+  if (asgi) {
+    const name = /\b(\w+)\s*=\s*(?:FastAPI|Starlette|Litestar|Quart)\s*\(/.exec(source(asgi))![1]!;
+    return server(`${py} -m uvicorn ${module(asgi)}:${name} --host $HOST --port $PORT`, `A Python web app (${asgi}). It is started with uvicorn.`);
+  }
+  const flask = candidates.find((f) => /\b(\w+)\s*=\s*Flask\s*\(/.test(source(f)));
+  if (flask) return server(`${py} -m flask --app ${module(flask)} run --host $HOST --port $PORT`, `A Flask app (${flask}).`);
+  const console = /\[project\.scripts\]\s*\n\s*([A-Za-z0-9_.-]+)\s*=/.exec(pyproject ?? '')?.[1];
+  if (console) return { ...base, kind: 'tool', why: 'A Python command-line tool. It is installed, and you type to it in its terminal.', start: null, hint: `.venv/bin/${console} --help` };
+  const serves = candidates.find((f) => /\b(http\.server|HTTPServer|socketserver|aiohttp|tornado|bottle|\.run\s*\(\s*host|uvicorn\.run|serve_forever)\b/.test(source(f)));
+  if (serves) return server(`${py} ${serves}`, `A Python program that serves a page (${serves}).`);
+  const script = candidates[0] ?? scriptFile;
+  if (script) return { ...base, kind: 'tool', why: `A Python program (${script}). It is installed, and you run it in its terminal.`, start: null, hint: `.venv/bin/python ${script}` };
+  return { ...base, kind: 'tool', why: 'A Python package. It is installed, and you can use it in its terminal.', start: null, hint: '.venv/bin/python' };
+}
+
+// ---------- Go and Rust
+
+/** Source files named by `match`, down to `depth` folders, outside dependencies and build output. */
+function sources(dir: string, match: (name: string) => boolean, depth: number, limit = 400): string[] {
+  const skip = new Set(['node_modules', 'vendor', 'target', 'dist', 'build', 'testdata', '.git']);
+  const found: string[] = [];
+  const walk = (d: string, left: number): void => {
+    let entries: import('node:fs').Dirent[];
+    try { entries = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (found.length >= limit) return;
+      if (e.isFile() && match(e.name)) found.push(join(d, e.name));
+      else if (e.isDirectory() && left > 0 && !skip.has(e.name) && !e.name.startsWith('.')) walk(join(d, e.name), left - 1);
+    }
+  };
+  walk(dir, depth);
+  return found;
+}
+const anySource = (files: string[], pattern: RegExp): boolean => files.some((f) => { try { return pattern.test(readFileSync(f, 'utf8')); } catch { return false; } });
+
+function detectGo(dir: string): RunPlan | null {
+  if (!isFile(dir, 'go.mod')) return null;
+  // The program is at the top, or under cmd/<name> (the usual place when the top is a library).
+  let pkg = '.';
+  if (!sources(dir, (n) => n.endsWith('.go') && !n.endsWith('_test.go'), 0).some((f) => /^\s*package\s+main\b/m.test(read(dir, f.slice(dir.length + 1)) ?? ''))) {
+    const cmds = (() => { try { return readdirSync(join(dir, 'cmd'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort(); } catch { return []; } })();
+    if (!cmds.length) return { stack: 'go', kind: 'tool', why: 'A Go library with no program of its own. Its code is fetched, and you can look around in its terminal.', install: 'go mod download', start: null, pageFolders: [], tools: ['go'], hint: 'go test ./...' };
+    pkg = `./cmd/${cmds[0]}`;
+  }
+  const install = `go build -o .coolimac-app ${pkg}`;
+  const web = anySource(sources(dir, (n) => n.endsWith('.go') && !n.endsWith('_test.go'), 4), /\b(ListenAndServe(TLS)?|http\.Serve(TLS)?)\s*\(|gin\.(Default|New)\s*\(|echo\.New\s*\(|fiber\.New\s*\(|chi\.NewRouter\s*\(|mux\.NewRouter\s*\(/);
+  const base = { stack: 'go' as const, install, pageFolders: [], tools: ['go'] };
+  if (web) return { ...base, kind: 'server', why: 'A Go program that serves a page. It is built, then started.', start: './.coolimac-app', hint: null };
+  return { ...base, kind: 'tool', why: 'A Go command-line tool. It is built, and you type to it in its terminal.', start: null, hint: './.coolimac-app --help' };
+}
+
+function detectRust(dir: string): RunPlan | NoPlan | null {
+  const cargo = read(dir, 'Cargo.toml');
+  if (cargo === null) return null;
+  const tomls = sources(dir, (n) => n === 'Cargo.toml', 3);
+  const deps = (name: string): boolean => anySource(tomls, new RegExp(`^\\s*(\\[(?:[^\\]]*\\.)?dependencies\\.${name}\\]|${name}\\s*(=|\\.workspace|\\.version))`, 'm'));
+  const WEB = ['actix-web', 'axum', 'rocket', 'warp', 'poem', 'salvo', 'tide', 'tiny_http', 'hyper', 'rouille'];
+  const WINDOW = ['eframe', 'winit', 'iced', 'tauri', 'bevy', 'slint', 'gtk4', 'gtk', 'macroquad', 'ggez', 'sdl2'];
+  const window = WINDOW.find(deps);
+  if (window) return { cannot: `It is a desktop app that opens its own window (${window}), not a page or a tool you type to. It needs to be installed on your own machine.` };
+  const base = { stack: 'rust' as const, install: 'cargo build --release', pageFolders: [], tools: ['cargo'] };
+  if (WEB.some(deps)) return { ...base, kind: 'server', why: 'A Rust program that serves a page. It is built, then started.', start: 'cargo run --release', hint: null };
+  return { ...base, kind: 'tool', why: 'A Rust command-line tool. It is built, and you type to it in its terminal.', start: null, hint: 'cargo run --release -- --help' };
+}
+
+// ---------- the choice
+
+/**
+ * Chooses how to run the project in `dir`. `installed` says whether a program is on this Mac; a plan never names
+ * a program that is not there without saying so in its reason.
+ */
+export function detect(dir: string, installed: (tool: string) => boolean): RunPlan | NoPlan {
+  const need = (plan: RunPlan | NoPlan | null): RunPlan | NoPlan | null => {
+    if (!plan || 'cannot' in plan) return plan;
+    const missing = plan.tools.find((t) => !installed(t));
+    return missing ? { cannot: `It needs ${missing === 'cargo' ? 'Rust' : missing === 'python3' ? 'Python' : missing === 'go' ? 'Go' : missing === 'node' ? 'Node' : missing}, which is not installed on this Mac.` } : plan;
+  };
+  const found = need(detectNode(dir, installed)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir)) ?? need(detectRust(dir));
+  if (found) return found;
+  if (isFile(dir, 'index.html')) return { stack: 'page', kind: 'page', why: 'A plain web page (index.html). Its files are shown as they are.', install: null, start: null, pageFolders: [''], tools: [], hint: null };
+  const sub = ['public', 'docs', 'site', 'www', 'dist'].find((d) => isFile(join(dir, d), 'index.html'));
+  if (sub) return { stack: 'page', kind: 'page', why: `A plain web page, in its ${sub} folder. Its files are shown as they are.`, install: null, start: null, pageFolders: [sub], tools: [], hint: null };
+  if (isFile(dir, 'Dockerfile') || COMPOSE.some((f) => isFile(dir, f))) return { cannot: 'It only says how to run in Docker, which needs a Linux machine. This app does not use one.' };
+  return { cannot: 'There is no web page or project file at the top of this repository, so there is no known way to run it. It may need to be installed on your own machine.' };
+}

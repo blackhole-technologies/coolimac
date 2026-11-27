@@ -1,19 +1,20 @@
 // Try a repo: paste a public GitHub address and it runs directly on this Mac, with no machine under it.
-// A plain web page is served as its files. A Node project runs as a Mac program sealed by macOS (native.ts).
-// Anything that needs Docker is turned away with the reason, because Docker needs a Linux machine.
+// How it runs is chosen from its files (detect.ts): a plain web page is served as its files; a Node, Python, Go or
+// Rust program is installed and started sealed by macOS (native.ts); a command-line tool is installed and given a
+// sealed terminal. A repository that needs Docker is turned away with the reason, because Docker needs a Linux
+// machine.
 //
-// This file asks GitHub's interface for the default branch, the licence and the names of the files at the top of
-// the repository, then downloads the files. Nothing of the repository is run outside the seal.
+// This file asks GitHub's interface for the default branch and the licence, then downloads the files. Nothing of
+// the repository is run outside the seal.
 import type { Server as HttpServer } from 'node:http';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { ctx } from './context.ts';
 import { HttpError } from './teams.ts';
-import { answers, chooseNativePlan, download, lastLines, nativeDir, removeNativeDir, servePage, startNode, stopRun, type NativeRun } from './native.ts';
+import { detect, type RunPlan } from './detect.ts';
+import { answers, download, installed, lastLines, listening, listeningPorts, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
 import { stopEgress } from './egress.ts';
-import type { BuildPack, Trial } from './types.ts';
-
-export const TRIAL_PROJECT = 'Tried repos';
+import type { Trial } from './types.ts';
 
 // ---------- the address
 
@@ -29,55 +30,18 @@ export function parseRepoUrl(input: string): RepoRef {
   return { owner: m[1]!, repo: m[2]!, branch: m[3] ?? null, directory: directory || '/' };
 }
 
-// ---------- the rule
-
-export interface Plan { pack: BuildPack; port: number | null; composeFile?: string; why: string; }
-export interface NoPlan { cannot: string; }
-
-const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
-const PROJECT_FILES = ['package.json', 'requirements.txt', 'pyproject.toml', 'Pipfile', 'go.mod', 'Cargo.toml', 'Gemfile', 'composer.json', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'deno.json', 'deno.jsonc', 'mix.exs', 'bun.lockb', 'bun.lock', 'index.php', 'Staticfile', 'main.py', 'app.py', 'manage.py'];
-
-/** Chooses how to run a repository from the names of the files at its top: its own Dockerfile first, then its compose file, a plain web page, then Railpack. */
-export function choosePlan(files: string[]): Plan | NoPlan {
-  const has = (name: string): boolean => files.includes(name);
-  if (has('Dockerfile')) return { pack: 'dockerfile', port: null, why: 'It has its own Dockerfile.' };
-  const compose = COMPOSE_FILES.find(has);
-  if (compose) return { pack: 'dockercompose', port: null, composeFile: `/${compose}`, why: `It has a compose file (${compose}).` };
-  if (has('index.html') && !has('package.json')) return { pack: 'static', port: 80, why: 'It is a plain web page (index.html).' };
-  const project = PROJECT_FILES.find(has);
-  if (project) return { pack: 'railpack', port: 3000, why: `It has ${project}; Railpack works out the rest.` };
-  return { cannot: 'There is no Dockerfile, compose file, web page or project file at the top of this repository, so there is no known way to run it. It may need to be installed on your own machine.' };
-}
-
-/** The first port a Dockerfile says it listens on. */
-export function exposedPort(dockerfile: string): number | null {
-  const m = /^\s*EXPOSE\s+(\d{1,5})/im.exec(dockerfile);
-  return m ? Number(m[1]) : null;
-}
-
 // ---------- GitHub
 
-interface GitHubFacts { defaultBranch: string; files: string[]; licence: string | null; description: string | null; }
-
-async function github(path: string): Promise<Response> {
-  return fetch(`https://api.github.com${path}`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'coolify-macos', 'x-github-api-version': '2022-11-28' }, signal: AbortSignal.timeout(15000) });
-}
+interface GitHubFacts { branch: string; licence: string | null; description: string | null; }
 
 async function readRepo(ref: RepoRef): Promise<GitHubFacts> {
-  const base = `/repos/${ref.owner}/${ref.repo}`;
-  const repo = await github(base).catch(() => { throw new HttpError(502, 'GitHub could not be reached.'); });
+  const repo = await fetch(`https://api.github.com/repos/${ref.owner}/${ref.repo}`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'coolimac', 'x-github-api-version': '2022-11-28' }, signal: AbortSignal.timeout(15000) })
+    .catch(() => { throw new HttpError(502, 'GitHub could not be reached.'); });
   if (repo.status === 404) throw new HttpError(404, 'GitHub has no public repository at that address.');
   if (repo.status === 403 || repo.status === 429) throw new HttpError(429, 'GitHub is limiting how often this Mac may ask. Try again in a while.');
   if (!repo.ok) throw new HttpError(502, `GitHub answered ${repo.status}.`);
   const facts = await repo.json() as { default_branch: string; description: string | null; license: { spdx_id: string | null } | null };
-  const branch = ref.branch ?? facts.default_branch;
-  const dir = ref.directory === '/' ? '' : ref.directory;
-  const list = await github(`${base}/contents${dir.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(branch)}`).catch(() => { throw new HttpError(502, 'GitHub could not be reached.'); });
-  if (list.status === 404) throw new HttpError(404, `That branch or folder was not found in the repository.`);
-  if (!list.ok) throw new HttpError(502, `GitHub answered ${list.status}.`);
-  const entries = await list.json() as Array<{ name: string; type: string }> | { name: string };
-  if (!Array.isArray(entries)) throw new HttpError(422, 'That address points at a file, not a folder.');
-  return { defaultBranch: branch, files: entries.filter((e) => e.type === 'file').map((e) => e.name), licence: facts.license?.spdx_id ?? null, description: facts.description };
+  return { branch: ref.branch ?? facts.default_branch, licence: facts.license?.spdx_id ?? null, description: facts.description };
 }
 
 // ---------- trying
@@ -88,51 +52,102 @@ const live = new Map<number, { server?: HttpServer; run?: NativeRun }>();
 function setTrial(id: number, patch: Partial<Trial>): void {
   if (ctx().store.get('trials', id)) ctx().store.update('trials', id, patch);
 }
+const alive = (id: number): boolean => ctx().store.get('trials', id) !== undefined;
 
-/** Starts a trial: reads the repository's facts, chooses how to run it, downloads it and starts it. */
+/** Starts a trial: reads the repository's facts, downloads it, chooses how to run it and starts it. */
 export async function startTrial(teamId: number, input: string): Promise<Trial> {
-  const { store } = ctx();
   const ref = parseRepoUrl(input);
   const facts = await readRepo(ref);
-  const full = `${ref.owner}/${ref.repo}`;
-  const base = { team_id: teamId, repo: full, branch: facts.defaultBranch, directory: ref.directory, licence: facts.licence, description: facts.description, application_id: null };
-  const plan = chooseNativePlan(facts.files);
-  if ('cannot' in plan) return store.insert('trials', { ...base, pack: null, why: null, state: 'cannot', note: plan.cannot, urls: [] });
-  const trial = store.insert('trials', { ...base, pack: plan.kind === 'page' ? 'static' : 'railpack', why: plan.why, state: 'building', note: 'Downloading.', urls: [] });
-  void run(trial, ref.owner, ref.repo, plan.kind).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
+  const trial = ctx().store.insert('trials', {
+    team_id: teamId, repo: `${ref.owner}/${ref.repo}`, branch: facts.branch, directory: ref.directory, licence: facts.licence, description: facts.description,
+    application_id: null, pack: null, why: null, state: 'building', note: 'Downloading.', urls: [], stack: null, kind: null, tools: [], hint: null,
+  });
+  void run(trial, ref).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
   return trial;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-async function run(trial: Trial, owner: string, repo: string, kind: 'page' | 'node'): Promise<void> {
-  const dir = nativeDir(trial.uuid);
-  await download(owner, repo, trial.branch, dir);
-  if (!ctx().store.get('trials', trial.id)) { removeNativeDir(trial.uuid); return; } // removed while downloading
-  const folder = join(dir, 'src', trial.directory === '/' ? '' : trial.directory);
-  if (kind === 'page') {
-    const { server, port } = await servePage(folder);
-    live.set(trial.id, { server });
-    setTrial(trial.id, { state: 'running', note: null, urls: [`http://127.0.0.1:${port}/`] });
-    return;
-  }
-  setTrial(trial.id, { note: 'Installing and starting, sealed by macOS.' });
-  const started = await startNode(dir, folder);
-  live.set(trial.id, { run: started });
+/** The project's folder inside a trial's download, checked to be inside it. */
+function projectOf(trial: Pick<Trial, 'uuid' | 'directory'>): string {
+  const src = realpathSync(join(nativeDir(trial.uuid), 'src'));
+  const folder = realpathSync(join(src, trial.directory === '/' ? '' : trial.directory));
+  if (folder !== src && !folder.startsWith(src + sep)) throw new HttpError(422, 'That folder is not inside the repository.');
+  return folder;
+}
+
+/** Waits for a sealed program to end and gives its exit code; null when the trial was removed meanwhile. */
+async function finished(trialId: number, started: NativeRun, seconds: number): Promise<number | 'timeout' | null> {
   let exited: number | null | undefined;
   started.child.on('exit', (code) => { exited = code; });
-  for (let i = 0; i < 600; i++) {
-    if (!ctx().store.get('trials', trial.id)) { stopRun(started); return; }
-    if (await answers(started.port)) { setTrial(trial.id, { state: 'running', note: null, urls: [`http://127.0.0.1:${started.port}/`] }); watch(trial.id, started); return; }
+  for (let i = 0; i < seconds * 2; i++) {
+    if (!alive(trialId)) { stopRun(started); return null; }
+    if (exited !== undefined) return exited ?? 1;
+    await sleep(500);
+  }
+  stopRun(started);
+  return 'timeout';
+}
+
+async function serve(trial: Trial, project: string, plan: RunPlan): Promise<void> {
+  const folder = plan.pageFolders.map((f) => join(project, f)).find((f) => existsSync(join(f, 'index.html')));
+  if (!folder) { setTrial(trial.id, { state: 'failed', note: `It was built, but no page (index.html) was found in ${plan.pageFolders.map((f) => f || 'its folder').join(', ')}.` }); return; }
+  const { server, port } = await servePage(folder);
+  live.set(trial.id, { server });
+  setTrial(trial.id, { state: 'running', note: null, urls: [`http://127.0.0.1:${port}/`] });
+}
+
+async function run(trial: Trial, ref: RepoRef): Promise<void> {
+  const dir = nativeDir(trial.uuid);
+  await download(ref.owner, ref.repo, trial.branch, dir);
+  if (!alive(trial.id)) { removeNativeDir(trial.uuid); return; }
+  const project = projectOf(trial);
+  const plan = detect(project, installed);
+  if ('cannot' in plan) {
+    setTrial(trial.id, { state: 'cannot', note: plan.cannot });
+    removeNativeDir(trial.uuid);
+    return;
+  }
+  setTrial(trial.id, { why: plan.why, stack: plan.stack, kind: plan.kind, tools: plan.tools, hint: plan.hint, pack: plan.stack === 'page' ? 'static' : 'railpack' });
+
+  if (plan.kind === 'page' && !plan.install) return serve(trial, project, plan);
+
+  setTrial(trial.id, { note: plan.kind === 'server' ? 'Installing and starting, sealed by macOS.' : 'Installing, sealed by macOS.' });
+  const started = await startProgram(dir, plan, plan.kind === 'server' ? 'run' : 'install', project);
+  live.set(trial.id, { run: started });
+
+  if (plan.kind !== 'server') {
+    const code = await finished(trial.id, started, 1800);
+    live.delete(trial.id);
+    if (code === null) return;
+    if (code !== 0) { setTrial(trial.id, { state: 'failed', note: code === 'timeout' ? 'Installing took more than thirty minutes and was stopped.' : `Installing failed (exit code ${code}). The last thing it printed: ${lastLines(started.log)}` }); return; }
+    if (plan.kind === 'page') return serve(trial, project, plan);
+    setTrial(trial.id, { state: 'ready', note: plan.hint ? `Installed. Open its terminal and try: ${plan.hint}` : 'Installed. Open its terminal to use it.' });
+    return;
+  }
+
+  // A server: it is up when its own port answers, or when any port it opened answers (a program that ignores $PORT).
+  let exited: number | null | undefined;
+  started.child.on('exit', (code) => { exited = code; });
+  for (let i = 0; i < 1800; i++) {
+    if (!alive(trial.id)) { stopRun(started); return; }
+    let port: number | null = (await answers(started.port)) ? started.port : null;
+    if (port === null && i % 3 === 2) for (const p of listeningPorts(started)) if (await answers(p)) { port = p; break; }
+    if (port !== null) {
+      const wide = listening(started).some((l) => l.wide);
+      setTrial(trial.id, { state: 'running', urls: [`http://127.0.0.1:${port}/`], note: wide ? 'While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that.' : null });
+      watch(trial.id, started);
+      return;
+    }
     if (exited !== undefined) break;
     await sleep(1000);
   }
   stopRun(started);
   live.delete(trial.id);
   const last = lastLines(started.log);
-  if (exited === 0) setTrial(trial.id, { state: 'exited', note: `It ran and finished without opening a page, which is what a command-line tool does.${last ? ` It ended with: ${last}` : ''}` });
+  if (exited === 0) setTrial(trial.id, { state: 'ready', note: `It ran and finished without opening a page, which is what a command-line tool does. Open its terminal to run it again.${last ? ` It ended with: ${last}` : ''}` });
   else if (exited !== undefined) setTrial(trial.id, { state: 'failed', note: `It stopped while installing or starting (exit code ${exited}).${last ? ` The last thing it printed: ${last}` : ''}` });
-  else setTrial(trial.id, { state: 'failed', note: 'It did not open a page within ten minutes.' });
+  else setTrial(trial.id, { state: 'failed', note: 'It did not open a page within thirty minutes.' });
 }
 
 /** Marks a running trial as stopped when its program ends by itself. */
@@ -144,16 +159,28 @@ function watch(trialId: number, started: NativeRun): void {
   });
 }
 
-export function trialsOf(teamId: number): Array<Trial & { application_path: string | null; status: string | null; output: boolean }> {
+export function trialsOf(teamId: number): Array<Trial & { application_path: string | null; status: string | null; output: boolean; terminal: boolean }> {
   return ctx().store.all('trials').filter((t) => t.team_id === teamId).sort((a, b) => b.id - a.id)
-    .map((t) => ({ ...t, application_path: null, status: null, output: t.pack === 'railpack' }));
+    .map((t) => ({ ...t, application_path: null, status: null, output: !!t.stack && t.stack !== 'page', terminal: !!t.stack && t.stack !== 'page' && t.state !== 'building' && t.state !== 'cannot' }));
+}
+
+function owned(teamId: number, uuid: string): Trial {
+  const trial = ctx().store.byUuid('trials', uuid);
+  if (!trial || trial.team_id !== teamId) throw new HttpError(404, 'Not found.');
+  return trial;
 }
 
 /** What a trial's program has printed, for the page's Output link. */
 export function trialOutput(teamId: number, uuid: string): string {
-  const trial = ctx().store.byUuid('trials', uuid);
-  if (!trial || trial.team_id !== teamId) throw new HttpError(404, 'Not found.');
+  const trial = owned(teamId, uuid);
   try { return readFileSync(join(nativeDir(trial.uuid), 'output.log'), 'utf8').slice(-200000) || '(nothing printed yet)'; } catch { return '(no output)'; }
+}
+
+/** What to start a sealed shell in a trial's folder with. The shell is under the same seal as the program. */
+export async function trialShell(teamId: number, uuid: string): Promise<{ file: string; args: string[]; cwd: string; env: Record<string, string> }> {
+  const trial = owned(teamId, uuid);
+  if (!trial.stack || trial.stack === 'page' || !existsSync(nativeDir(trial.uuid))) throw new HttpError(400, 'This trial has no terminal.');
+  return sealedShell(nativeDir(trial.uuid), { tools: trial.tools ?? [] }, projectOf(trial));
 }
 
 function stop(trialId: number): void {
@@ -166,12 +193,10 @@ function stop(trialId: number): void {
 
 /** Removes a trial: stops it and deletes its folder and its record. */
 export async function removeTrial(teamId: number, uuid: string): Promise<void> {
-  const { store } = ctx();
-  const trial = store.byUuid('trials', uuid);
-  if (!trial || trial.team_id !== teamId) throw new HttpError(404, 'Not found.');
+  const trial = owned(teamId, uuid);
   stop(trial.id);
   removeNativeDir(trial.uuid);
-  store.delete('trials', trial.id);
+  ctx().store.delete('trials', trial.id);
 }
 
 /** Stops everything this process started. Called when the app closes, so no program outlives it. */

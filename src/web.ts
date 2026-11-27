@@ -8,7 +8,7 @@ import { ctx, VERSION } from './context.ts';
 import { handleApi, callerFromToken, callerFromSession, readBody, NOT_FOUND, type Caller } from './api.ts';
 import { HttpError, registerRootUser, verifyPassword, teamsOf, roleIn, roleAtLeast, createTeam, membersOf, createUser, createToken, ABILITIES, isInstanceAdmin } from './teams.ts';
 import { subscribe } from './events.ts';
-import { spawnOn, spawnPty, q, type PtyProcess } from './shell.ts';
+import { spawnOn, spawnPty, spawnLocalPty, q, type PtyProcess } from './shell.ts';
 import { teamOfApplication, serverOfApplication } from './queue.ts';
 import { teamOfDatabase, serverOfDatabase } from './databases.ts';
 import { teamOfService } from './services.ts';
@@ -17,7 +17,7 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
-import { removeTrial, startTrial, trialOutput, trialsOf } from './tryrepo.ts';
+import { removeTrial, startTrial, trialOutput, trialShell, trialsOf } from './tryrepo.ts';
 import { engineSealed, machineEnabled } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
 import { wideListeners } from './exposure.ts';
@@ -90,6 +90,17 @@ async function startTerminal(teamId: number, server: Server, container: string |
   // A server terminal is a shell on that server; for localhost that is the engine machine, never the Mac.
   const cmd = container ? `docker exec -it ${q(container)} sh -c ${q(shell)}` : shell;
   const child = await spawnPty(server, cmd, cols, rows);
+  const t: Term = { id: randomBytes(12).toString('hex'), teamId, child, buffer: [], listeners: new Set(), closed: false };
+  child.onData((s) => { t.buffer.push(s); if (t.buffer.length > 500) t.buffer.shift(); for (const l of t.listeners) l(s); });
+  child.onExit(() => { t.closed = true; for (const l of t.listeners) l('\r\n[session closed]\r\n'); setTimeout(() => terms.delete(t.id), 60000); });
+  terms.set(t.id, t);
+  return t;
+}
+
+/** A terminal in a trial's folder. The shell runs inside the trial's own seal: it can do what the trial's program can do and no more. */
+async function startTrialTerminal(teamId: number, uuid: string, cols?: number, rows?: number): Promise<Term> {
+  const sh = await trialShell(teamId, uuid);
+  const child = await spawnLocalPty(sh.file, sh.args, { cwd: sh.cwd, env: sh.env, cols, rows });
   const t: Term = { id: randomBytes(12).toString('hex'), teamId, child, buffer: [], listeners: new Set(), closed: false };
   child.onData((s) => { t.buffer.push(s); if (t.buffer.length > 500) t.buffer.shift(); for (const l of t.listeners) l(s); });
   child.onExit(() => { t.closed = true; for (const l of t.listeners) l('\r\n[session closed]\r\n'); setTimeout(() => terms.delete(t.id), 60000); });
@@ -229,6 +240,12 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
       for (const c of list ?? []) if (c.state === 'running' && mayOpenTerminal(c.labels, teamId, roleAtLeast(role, 'admin'))) containers.push({ server_uuid: s.uuid, server: s.name, name: c.name, state: c.state });
     }
     return send(res, 200, { servers: servers.map((s) => ({ uuid: s.uuid, name: s.name, functional: isFunctional(s), is_localhost: s.is_localhost })), containers });
+  }
+  if (path === '/terminal' && method === 'POST' && body.trial_uuid) {
+    requireRole('admin');
+    const size = (v: unknown, lo: number, hi: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, Math.floor(n))) : undefined; };
+    const t = await startTrialTerminal(teamId, String(body.trial_uuid), size(body.cols, 20, 500), size(body.rows, 5, 200));
+    return send(res, 201, { id: t.id });
   }
   if (path === '/terminal' && method === 'POST') {
     const server = store.byUuid('servers', String(body.server_uuid ?? ''));

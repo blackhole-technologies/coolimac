@@ -360,7 +360,13 @@ export interface Trial extends Row {
   application_id: number | null;
   pack: BuildPack | null;
   why: string | null;
-  state: 'building' | 'running' | 'exited' | 'failed' | 'cannot';
+  /** ready: a tool that is installed and waiting to be typed to. */
+  state: 'building' | 'running' | 'ready' | 'exited' | 'failed' | 'cannot';
+  /** What it is and what it needs, kept so its terminal can be opened later. */
+  stack?: string | null;
+  kind?: 'page' | 'server' | 'tool' | null;
+  tools?: string[];
+  hint?: string | null;
   note: string | null;
   urls: string[];
 }
