@@ -39,6 +39,15 @@ All five are in the owner's port registry as repositories GitTube already runs. 
 | stefanprodan/podinfo | Go server | sealed on the Mac | ran; page text read | ran; window text read |
 | satnaing/shadcn-admin | Vite, Tailwind, pnpm | sealed on the Mac | ran; picture looked at | ran; window text read |
 
+Four more from the same list, later on 28 November:
+
+| Repository | What it is | Web app | Mac app |
+|---|---|---|---|
+| jesseduffield/lazygit | Go terminal tool | Ready: type to it; its version command answered | the same; version command typed and answered |
+| louislam/uptime-kuma | Node server that also lists Vite | ran; its first-run page opened (title "Uptime Kuma") | ran; its first-run page read in the window |
+| yt-dlp/yt-dlp | Python command-line tool | not run | Ready: type to it. No command was typed to it |
+| glanceapp/glance | Go web server that needs a settings file it does not ship | not run | built, then stopped saying it could not read `glance.yml`; shown as "Ready: type to it" with that message. It is not made to run |
+
 Faults these found, none of which the session's own example projects had shown:
 
 1. Both apps forced production mode, so npm left out build tools (Vite itself).
@@ -52,6 +61,9 @@ Faults these found, none of which the session's own example projects had shown:
 9. Go leaves read-only folders in a trial; Remove and quitting left half-deleted trial folders behind (four were found in the Mac app's folder). Removal now makes them writable first, in both apps.
 10. A fault of the session's own: adding "Put it online" broke the web page's Remove button (it carried no trial id, and the page answered "Not found."). Found when the real-repository check was made to press Remove; fixed.
 11. A repository that insists on its own port (podinfo, 9898) fails when another copy holds it. Both apps now say so in plain words.
+
+12. A project that lists Vite but starts a server of its own (uptime-kuma) was handed Vite's options and Node refused them. They now go only to a script that runs Vite.
+13. A Go terminal tool (lazygit) was taken for a web server and marked Failed. A built Go or Rust program that opens no page is now shown as something to type to.
 
 Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in both apps (N3rson/Solar-System-3D: the tab run was replaced by a sealed run that reads Running); Remove in both apps, with the trial folder count going to 0 (stefanprodan/podinfo in both; N3rson/Solar-System-3D in the web app).
 
