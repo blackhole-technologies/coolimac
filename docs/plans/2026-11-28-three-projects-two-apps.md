@@ -54,6 +54,14 @@ Four more from the same list, later on 28 November:
 | yt-dlp/yt-dlp | Python command-line tool | not run | Ready: type to it. No command was typed to it |
 | glanceapp/glance | Go web server that wants a settings file where it is started; the repository ships an example at `docs/glance.yml` (seen in its downloaded files) | started with `./.coolimac-app --config docs/glance.yml` through "Start with a command": Running, its page answered 200 with the title "Home" | the same command through "Start as a page": the window read Running |
 
+Three more, Mac app only, later still on 28 November (window text read; nothing was typed to them):
+
+| Repository | What happened |
+|---|---|
+| caddyserver/caddy | built; it printed its usage and ended, so it is shown as ready to type to |
+| danielmiessler/Fabric | built; shown as ready to type to |
+| fatedier/frp | **failed to build**: Go reported that the web files it embeds (`dist`) are missing. Its own build first makes those with a separate front-end step that Coolimac does not know to run. Not fixed |
+
 Faults these found, none of which the session's own example projects had shown:
 
 1. Both apps forced production mode, so npm left out build tools (Vite itself).
