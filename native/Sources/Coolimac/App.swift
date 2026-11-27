@@ -129,11 +129,29 @@ struct ContentView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(trial.repo + (trial.directory.isEmpty ? "" : " /\(trial.directory)")).font(.headline)
                                 Text(trial.state.rawValue).font(.subheadline)
-                                    .foregroundStyle(trial.state == .running || trial.state == .ready ? Color.green : trial.state == .working ? Color.secondary : Color.orange)
+                                    .foregroundStyle(trial.state == .running || trial.state == .ready ? Color.green : trial.state == .working || trial.state == .asleep ? Color.secondary : Color.orange)
                             }
                             .padding(.vertical, 3)
                             .tag(trial.id)
                             .id(trial.id)
+                        }
+                        // The catalog: every repository tried before that is not being tried now.
+                        let before = store.catalog.filter { entry in !store.trials.contains { $0.repo == entry.repo && $0.directory == entry.directory } }
+                        if !before.isEmpty {
+                            Section("Catalog: tried before") {
+                                ForEach(before) { entry in
+                                    HStack(alignment: .top, spacing: 6) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.repo + (entry.directory.isEmpty ? "" : " /\(entry.directory)")).font(.subheadline.weight(.semibold))
+                                            Text("\(entry.lastState), tried \(entry.times) time\(entry.times == 1 ? "" : "s")\(entry.videos.isEmpty ? "" : ", \(entry.videos.count) video\(entry.videos.count == 1 ? "" : "s")")").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Button("Try again") { store.start(entry.address) }.controlSize(.small).accessibilityLabel("Try \(entry.repo) again").accessibilityIdentifier("again-\(entry.repo)")
+                                    }
+                                    .padding(.vertical, 2)
+                                    .contextMenu { Button("Forget") { store.forget(entry) } }
+                                }
+                            }
                         }
                     }
                     // A repo just added goes to the top of the list: keep it in view.
@@ -180,6 +198,15 @@ struct Detail: View {
                                 .accessibilityLabel("Open in browser").accessibilityIdentifier("open-in-browser")
                             Button("Stop") { store.stop(trial.id) }.accessibilityLabel("Stop").accessibilityIdentifier("stop")
                         }
+                        if (trial.state == .asleep || trial.state == .stopped) && trial.plan?.start != nil { Button("Wake") { store.wake(trial.id) }.accessibilityLabel("Wake").accessibilityIdentifier("wake") }
+                        if !trial.videos.isEmpty {
+                            Menu("Videos (\(trial.videos.count))") {
+                                ForEach(trial.videos, id: \.self) { video in
+                                    Button("\(video.title) — \(video.author)") { if let url = URL(string: "https://www.youtube.com/watch?v=\(video.id)") { NSWorkspace.shared.open(url) } }
+                                }
+                            }
+                            .fixedSize().accessibilityLabel("Videos").accessibilityIdentifier("videos")
+                        }
                         if trial.inTab && trial.state != .working { Button("Run on the Mac instead") { store.runOnMac(trial.id) }.accessibilityLabel("Run on the Mac instead").accessibilityIdentifier("run-on-mac") }
                         if trial.hasFiles && trial.state != .working { Button("Put it online…") { store.putOnline(trial.id) }.accessibilityLabel("Put it online").accessibilityIdentifier("put-online") }
                         if trial.hasFiles && trial.state != .working { Button("Keep a copy…") { keep(trial) }.accessibilityLabel("Keep a copy").accessibilityIdentifier("keep-a-copy") }
@@ -190,7 +217,7 @@ struct Detail: View {
                 if !trial.onlineNote.isEmpty {
                     Text(trial.onlineNote).font(.callout).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 8)
                 }
-                if !trial.note.isEmpty && trial.state == .running {
+                if !trial.note.isEmpty && (trial.state == .running || trial.state == .asleep) {
                     Text(trial.note).font(.callout).foregroundStyle(trial.inTab ? Color.secondary : Color.orange).padding(.horizontal, 10).padding(.bottom, 8)
                 }
                 Divider()
@@ -282,6 +309,14 @@ struct RepoWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {}
+
+    /// When the page is no longer shown it is let go of, so it stops talking to the program behind it; a program
+    /// nobody is looking at can then be seen to be unused, and put to sleep.
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: ()) {
+        nsView.stopLoading()
+        nsView.loadHTMLString("", baseURL: nil)
+        for (id, view) in WebViews.shown where view === nsView { WebViews.shown[id] = nil }
+    }
 }
 
 /// Serves a page's files to the web view. A link that points outside the folder is not followed.

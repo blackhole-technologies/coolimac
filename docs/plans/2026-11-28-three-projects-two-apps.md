@@ -11,7 +11,11 @@
 | J3 | From GitTube: a repository's own `gittube.json` (install, start) wins over what is worked out | done, both apps; checked by tests only, no real repository with that file was run | 2026-11-28 |
 | J4 | Choosing by size: tab for a small Vite front-end, sealed on the Mac for the rest, turned away for Docker-only. "Run on the Mac instead" on a tab run | done, both apps | 2026-11-28 |
 | J5 | From coolimac: "Put it online" on a tried repository makes it an application on a server of the owner's own | done in the web app; the Mac app hands the repository to the web app. **No real server was deployed to** | 2026-11-28 |
-| J6 | Real repositories, pasted through each app's own page or window | five ran in both apps | 2026-11-28 |
+| J6 | Real repositories, pasted through each app's own page or window | five ran in both apps; a sixth (a Go terminal tool) in both | 2026-11-28 |
+| J7 | From GitTube: the catalog. Every repository tried is remembered with what it turned out to be and how its last try ended; "Try again" from it | done, both apps | 2026-11-28 |
+| J8 | From GitTube: videos. The YouTube videos a repository's own README points to, each checked with YouTube's oEmbed address (no key) | done, both apps. GitTube's own picking of videos (searches, channels, an AI judge) is not built | 2026-11-28 |
+| J9 | From compiler's sleeping pens, without Docker: a running program nobody has a connection to for 20 minutes is stopped; its files are kept; Wake starts it again | done, both apps | 2026-11-28 |
+| J10 | From compiler's single runs, without Docker: one command run once inside the seal, with a time limit (10 minutes) and the memory limit | done, both apps | 2026-11-28 |
 
 ## How each part is built
 
@@ -48,12 +52,24 @@ Faults these found, none of which the session's own example projects had shown:
 
 Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in both apps (N3rson/Solar-System-3D: the tab run was replaced by a sealed run that reads Running); Remove in both apps, with the trial folder count going to 0 (stefanprodan/podinfo in both; N3rson/Solar-System-3D in the web app).
 
+## Checked on 28 November, second pass (real repositories)
+
+| What | Web app (fresh copy, WebKit, `scripts/prove-real.ts`) | Mac app (its own controls, through accessibility) |
+|---|---|---|
+| Videos | jesseduffield/lazygit: five listed with their real titles | the Videos menu is there; the catalog file holds the same five titles. The menu was not opened |
+| Catalog | lazygit stays listed after Remove, with its last state and "tried 1 time" | shown at the next start with last state and counts; "Try again" pressed for lazygit, which ran again |
+| A tool that opens no page | lazygit lands as "Ready: type to it" | the same; `./.coolimac-app --version` typed and its answer read |
+| Sleeping and waking | stefanprodan/podinfo, sleep set to 18 seconds: Asleep, then Wake, then its page answered 200 | the same repository: the Asleep note read, Wake pressed, its page read |
+| One command with limits | lazygit: the version command's answer read; `sleep 30` stopped at a 4-second limit | `sleep 30` stopped at a 4-second limit |
+
+Sleeping is judged by whether anything holds a connection to the program's port, looked at every 5 seconds; a visit shorter than that between looks can be missed. With the real 20-minute setting it was not waited out.
+
 ## Not done, and unchecked
 
 - **No deployment to a real server.** There is no server to deploy to from this session. "Put it online" was checked as far as: the page says what is needed when no server exists (WebKit), and with a server the application is created from the repository's address (`test/api.test.ts`). Building and starting it on a server was not run.
 - The Mac app's "Put it online…" was pressed once: Safari opened the web app at the hand-over address. The web app was at the owner's sign-in screen, so the form after signing in was not seen.
 - Five repositories is a small sample. Vue and Svelte projects in the tab are untested on real repositories. `import.meta.glob`, Tailwind and Vite plugins are not supported in the tab; such projects go to the Mac lane or report a problem.
-- Compiler's other two ways of running (short-lived containers, sleeping pens) use Docker and are left out: Docker on a Mac needs a Linux machine.
-- GitTube's catalog and videos are not in either app.
+- Compiler's containers themselves are left out, because Docker on a Mac needs a Linux machine. What they are for is done with the seal instead (J9, J10). Its 110 languages, its editor and its pens' databases are not in either app.
+- GitTube's picking of videos beyond a repository's own README (searches, channel feeds, an AI judge), its feeds, its Shorts and its player are not in either app.
 - **A tried page acting on the web app with the owner's sign-in.** Examined on 28 November against the running app: every changing request under `/ui/` is refused without a special header (a request without it got 403 "Missing UI header."), and a page on another port asking leave to send that header is refused (403, no permission headers), so a browser will not send it. The terminal uses the same requests, not WebSockets (read in `src/web.ts` and `ui/app.ts`). Not examined: every reading (GET) address for side effects, and the sign-in and sign-out addresses.
 - The tab server has no automated test of its own; it was exercised only by the real repositories above.

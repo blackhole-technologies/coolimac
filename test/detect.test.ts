@@ -104,3 +104,9 @@ test('a small Vite front-end runs in the browser tab; what needs more runs on th
   const said = plan({ 'gittube.json': JSON.stringify({ install: 'npm ci', start: 'node serve.js' }), 'package.json': pkg({ scripts: { dev: 'vite' }, devDependencies: { vite: '^6' } }), 'index.html': '' });
   assert.deepEqual([said.kind, said.install, said.start], ['server', 'npm ci', 'node serve.js']);
 });
+
+test('videos: the YouTube ids a README names are found once each, in order, whatever the link form', async () => {
+  const { videoIds } = await import('../src/catalog.ts');
+  const dir = repo({ 'README.md': 'Watch https://www.youtube.com/watch?v=aaaaaaaaaa1 and [this](https://youtu.be/bbbbbbbbbb2?t=4), again https://youtube.com/watch?list=x&v=aaaaaaaaaa1, a short https://www.youtube.com/shorts/cccccccccc3 and not https://example.com/watch?v=dddddddddd4', 'notes.md': 'https://youtu.be/eeeeeeeeee5' });
+  assert.deepEqual(videoIds(dir), ['aaaaaaaaaa1', 'bbbbbbbbbb2', 'cccccccccc3']);
+});

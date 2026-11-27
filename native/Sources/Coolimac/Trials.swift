@@ -9,6 +9,8 @@ enum TrialState: String {
     case stopped = "Ran and stopped"
     case failed = "Failed"
     case cannot = "Cannot run here"
+    /// It ran, nobody used it for a while, and its program was stopped to free memory; its files are kept.
+    case asleep = "Asleep"
 }
 
 struct Trial: Identifiable {
@@ -27,6 +29,8 @@ struct Trial: Identifiable {
     /// A command typed to a tool is running.
     var busy: Bool = false
 
+    /// The YouTube videos its README points to that exist and can be played.
+    var videos: [Video] = []
     /// The branch that was fetched.
     var branch = "main"
     /// Said when putting it online could not be handed to the web app.
@@ -54,10 +58,32 @@ final class TrialStore: ObservableObject {
         Task.detached { for name in left { Engine.removeFolder(of: name) } }
     }
 
+    /// Every repository that has been tried, kept between runs of the app (GitTube's catalog).
+    @Published var catalog: [CatalogEntry] = Catalog.load()
+
     private func update(_ id: String, _ change: (inout Trial) -> Void) {
         guard let i = trials.firstIndex(where: { $0.id == id }) else { return }
+        let before = (trials[i].state, trials[i].videos.count, trials[i].why)
         change(&trials[i])
+        if before != (trials[i].state, trials[i].videos.count, trials[i].why) { remember(trials[i]) }
     }
+
+    /// Notes a trial in the catalog: made on its first try, brought up to date as the try goes on.
+    private func remember(_ t: Trial, started: Bool = false) {
+        let key = "\(t.repo)\n\(t.directory)"
+        var entry = catalog.first { $0.id == key } ?? CatalogEntry(address: t.address, repo: t.repo, directory: t.directory, why: "", licence: nil, lastState: t.state.rawValue, times: 0, triedAt: Date(), videos: [])
+        if started { entry.times += 1; entry.triedAt = Date() }
+        if !t.address.isEmpty { entry.address = t.address }
+        if !t.why.isEmpty { entry.why = t.why }
+        entry.licence = t.licence ?? entry.licence
+        entry.lastState = t.state.rawValue
+        if !t.videos.isEmpty { entry.videos = t.videos }
+        catalog.removeAll { $0.id == key }
+        catalog.insert(entry, at: 0)
+        catalog.sort { $0.triedAt > $1.triedAt }
+        Catalog.save(catalog)
+    }
+    func forget(_ entry: CatalogEntry) { catalog.removeAll { $0.id == entry.id }; Catalog.save(catalog) }
     private func exists(_ id: String) -> Bool { trials.contains { $0.id == id } }
     private func folder(_ id: String) -> URL { Engine.trialsRoot.appendingPathComponent(id, isDirectory: true) }
     private func project(_ trial: Trial) -> URL {
@@ -76,6 +102,7 @@ final class TrialStore: ObservableObject {
         trial.address = input
         trial.onMac = onMac
         trials.insert(trial, at: 0)
+        remember(trial, started: true)
         selected = id
         Task {
             do { try await run(id: id, ref: ref) }
@@ -89,6 +116,8 @@ final class TrialStore: ObservableObject {
         try await Engine.download(ref, branch: facts.branch, into: folder(id))
         guard let trial = trials.first(where: { $0.id == id }) else { Engine.removeFolder(of: id); return }
         let dir = project(trial)
+        // Videos its README points to, looked up while it is being set up.
+        Task { let videos = await Catalog.findVideos(dir); if !videos.isEmpty { update(id) { $0.videos = videos } } }
         switch Detect.detect(dir, installed: Engine.installed, tab: !trial.onMac) {
         case .cannot(let reason):
             update(id) { $0.state = .cannot; $0.note = reason }
@@ -153,6 +182,23 @@ final class TrialStore: ObservableObject {
         if let url = parts.url { NSWorkspace.shared.open(url) }
     }
 
+    /// Wakes a sleeping (or stopped) trial: its program is started again from the files already there; nothing is
+    /// installed again.
+    func wake(_ id: String) {
+        guard let trial = trials.first(where: { $0.id == id }), var plan = trial.plan, plan.start != nil, trial.state == .asleep || trial.state == .stopped else { return }
+        plan.install = nil
+        update(id) { $0.state = .working; $0.note = "Waking." }
+        Task {
+            do {
+                let started = try Engine.startProgram(trial: folder(id), folder: project(trial), plan: plan, installOnly: false) { [weak self] text in
+                    Task { @MainActor in self?.append(id, text) }
+                }
+                processes[id] = started.process
+                await waitForServer(id, started)
+            } catch { update(id) { $0.state = .failed; $0.note = error.localizedDescription } }
+        }
+    }
+
     /// The same repository again, installed and started on the Mac inside the seal; the browser-tab try is removed.
     func runOnMac(_ id: String) {
         guard let trial = trials.first(where: { $0.id == id }), !trial.address.isEmpty else { return }
@@ -197,9 +243,19 @@ final class TrialStore: ObservableObject {
     /// Marks a running trial as stopped when its program ends by itself, and stops it if it uses more memory than one trial may.
     private func watch(id: String, process: Process) {
         Task {
+            var lastUsed = Date()
             while processes[id] === process && process.isRunning {
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard processes[id] === process else { return }
+                // Sleeping, after compiler's sleeping pens: a program nobody has a connection to for a while is
+                // stopped to free memory. Its files and what it installed are kept, so waking it is only starting it.
+                if let port = trials.first(where: { $0.id == id })?.port, Engine.inUse(port: port) { lastUsed = Date() }
+                else if Engine.sleepAfter > 0, Date().timeIntervalSince(lastUsed) > Engine.sleepAfter {
+                    processes[id] = nil
+                    Engine.stop(process)
+                    update(id) { $0.state = .asleep; $0.port = nil; $0.note = "Asleep: nobody used it for \(Int((Engine.sleepAfter / 60).rounded())) minutes, so its program was stopped to free memory. Its files are kept. Wake it to use it again." }
+                    return
+                }
                 let used = Engine.memoryMb(process)
                 if used > Engine.memoryLimitMb {
                     processes[id] = nil
@@ -229,6 +285,17 @@ final class TrialStore: ObservableObject {
             }
             processes[id] = started.process
             update(id) { $0.busy = true }
+            // One run has limits, after compiler's single runs: a time it may take and the memory it may use.
+            Task {
+                let began = Date()
+                while processes[id] === started.process && started.process.isRunning {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard processes[id] === started.process, started.process.isRunning else { return }
+                    let used = Engine.memoryMb(started.process)
+                    if Date().timeIntervalSince(began) > Engine.runSeconds { Engine.stop(started.process); append(id, "[stopped: it ran longer than \(Int(Engine.runSeconds / 60)) minutes, the most one command may take]\n"); return }
+                    if used > Engine.memoryLimitMb { Engine.stop(started.process); append(id, "[stopped: it was using \(used) MB of memory, more than the \(Engine.memoryLimitMb) MB one command may use]\n"); return }
+                }
+            }
             Task.detached {
                 started.process.waitUntilExit()
                 await MainActor.run {
@@ -269,6 +336,8 @@ final class TrialStore: ObservableObject {
     func stopEverything() {
         for (_, p) in processes { Engine.stop(p) }
         processes.removeAll()
+        // The catalog should not go on saying something is running after the app has closed.
+        for t in trials where t.state == .running || t.state == .working { update(t.id) { $0.state = .stopped } }
         for t in trials { Engine.removeFolder(of: t.id) }
         Egress.stop()
     }

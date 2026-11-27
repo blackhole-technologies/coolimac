@@ -299,6 +299,28 @@ struct Engine {
         return d.realPath
     }
 
+    /// Whether anything has a connection open to a port on this Mac right now.
+    static func inUse(port: Int) -> Bool {
+        let lsof = Process()
+        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        lsof.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:ESTABLISHED", "-t"]
+        let pipe = Pipe()
+        lsof.standardOutput = pipe
+        lsof.standardError = Pipe()
+        guard (try? lsof.run()) != nil else { return true }
+        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        lsof.waitUntilExit()
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    /// The longest one typed command may run. COOLIMAC_RUN_SECONDS sets it.
+    static var runSeconds: TimeInterval { ProcessInfo.processInfo.environment["COOLIMAC_RUN_SECONDS"].flatMap { Double($0) } ?? 600 }
+
+    /// How long a running program may go unused before it is put to sleep. COOLIMAC_SLEEP_MINUTES sets it; 0 means never.
+    static var sleepAfter: TimeInterval {
+        let minutes = ProcessInfo.processInfo.environment["COOLIMAC_SLEEP_MINUTES"].flatMap { Double($0) } ?? 20
+        return minutes >= 0 ? minutes * 60 : 20 * 60
+    }
+
     /// The Pythons `uv` has fetched for projects that need one this Mac does not have, shared by every trial.
     static var pythonStore: URL {
         let d = trialsRoot.deletingLastPathComponent().appendingPathComponent("pythons", isDirectory: true)

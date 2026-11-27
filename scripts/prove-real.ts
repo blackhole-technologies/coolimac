@@ -78,6 +78,18 @@ try {
     await page.locator('.modal button').first().click().catch(() => undefined); await page.keyboard.press('Escape').catch(() => undefined);
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   }
+  // One command, run once with limits.
+  if (process.env.PROVE_COMMAND && (await page.locator('[data-once]').count())) {
+    for (const command of process.env.PROVE_COMMAND.split(';;')) {
+      await page.locator('[data-once]').first().click(); await page.waitForSelector('.modal input[name=command]');
+      await page.fill('.modal input[name=command]', command);
+      await page.locator('.modal button.primary').click();
+      let out = '';
+      for (let i = 0; i < 120; i++) { await sleep(1000); out = ((await page.textContent('[data-once-out]')) ?? '').trim(); if (out && out !== 'Running.') break; }
+      console.log(`   "Run a command" with \`${command}\` printed: ${out.replace(/\s+/g, ' ').slice(0, 260)}`);
+      await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+    }
+  }
   // Sleeping and waking (the app is started with a short sleep time for this check).
   if (process.env.COOLIMAC_SLEEP_MINUTES && (await page.locator('a', { hasText: 'Open' }).count())) {
     let text = '';

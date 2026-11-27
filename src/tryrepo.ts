@@ -213,6 +213,36 @@ export function sleepAfterMs(): number {
   return Number.isFinite(n) && n >= 0 ? n * 60000 : 20 * 60000;
 }
 
+/** The longest one command may run. COOLIMAC_RUN_SECONDS sets it. */
+export const runSeconds = (): number => { const n = Number(process.env.COOLIMAC_RUN_SECONDS ?? 600); return Number.isFinite(n) && n > 0 ? n : 600; };
+
+/**
+ * Runs one command in a trial's folder, inside its seal, and gives back what it printed: a single run with limits,
+ * after compiler's single runs. It is stopped if it takes too long or uses more memory than one trial may.
+ */
+export async function runOnce(teamId: number, uuid: string, command: string): Promise<{ output: string; code: number | null; stopped: string | null }> {
+  const trial = owned(teamId, uuid);
+  if (!command.trim() || command.length > 2000) throw new HttpError(422, 'Give one command to run.');
+  if (!trial.stack || trial.stack === 'page' || trial.state === 'building' || trial.state === 'cannot') throw new HttpError(409, 'There is nothing to run a command in.');
+  const dir = nativeDir(trial.uuid);
+  if (!existsSync(join(dir, 'src'))) throw new HttpError(410, 'Its files are no longer there. Remove it and try it again.');
+  const log = join(dir, 'output.log');
+  const before = existsSync(log) ? readFileSync(log).length : 0;
+  const started = await startProgram(dir, { stack: trial.stack as RunPlan['stack'], kind: 'tool', why: '', install: null, start: command, pageFolders: [], tools: trial.tools ?? [], hint: null }, 'run', projectOf(trial));
+  let code: number | null | undefined; let stopped: string | null = null;
+  started.child.on('exit', (c) => { code = c; });
+  const began = Date.now();
+  while (code === undefined) {
+    await sleep(250);
+    if (Date.now() - began > runSeconds() * 1000) stopped = `It was stopped: it ran longer than ${Math.round(runSeconds() / 60)} minutes, the most one command may take.`;
+    else if (memoryMb(started) > memoryLimitMb()) stopped = `It was stopped: it was using more than the ${memoryLimitMb()} MB one command may use.`;
+    if (stopped) { stopRun(started); break; }
+  }
+  await sleep(150);
+  const output = readFileSync(log).subarray(before).toString('utf8').replace(/^\[starting\]\n/, '');
+  return { output: output.slice(-200_000), code: code ?? null, stopped };
+}
+
 /** Wakes a sleeping (or stopped) trial: its program is started again from the files already there; nothing is installed again. */
 export async function wakeTrial(teamId: number, uuid: string): Promise<Trial> {
   const trial = owned(teamId, uuid);
