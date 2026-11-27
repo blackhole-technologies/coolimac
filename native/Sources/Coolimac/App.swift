@@ -115,6 +115,7 @@ struct ContentView: View {
                     .disabled(RepoRef.parse(address) == nil)
                     .accessibilityLabel("Run")
                     .accessibilityIdentifier("run")
+                Button("Write code…") { CodeWindow.open(store) }.accessibilityLabel("Write code").accessibilityIdentifier("write-code")
             }
             .padding(12)
             Text("Paste a public GitHub repository. It runs directly on this Mac, sealed by macOS so it cannot reach your files. No Docker and no Linux machine.")

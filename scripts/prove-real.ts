@@ -86,6 +86,25 @@ try {
     await page.locator('.modal button').first().click().catch(() => undefined); await page.keyboard.press('Escape').catch(() => undefined);
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   }
+  // Write code and run it, in the page.
+  if (process.env.PROVE_CODE) {
+    const names = await page.locator('#code select option').allTextContents();
+    console.log(`   "Write code and run it" offers: ${names.join(', ')}`);
+    for (const lang of ['python', 'swift', 'cpp']) {
+      await page.selectOption('#code select', lang);
+      await page.locator('#code button.primary').click();
+      let out = '';
+      for (let i = 0; i < 90; i++) { await sleep(1000); out = ((await page.textContent('[data-code-out]')) ?? '').trim(); if (out && out !== 'Running.') break; }
+      console.log(`   ${lang} starter, run from the page: ${out.replace(/\s+/g, ' ').slice(0, 120)}`);
+    }
+    await page.selectOption('#code select', 'python');
+    await page.fill('#code textarea', 'import os\nprint(sum(range(1, 101)))\ntry:\n    print(os.listdir(os.path.expanduser("~")))\nexcept Exception as e:\n    print("home folder:", type(e).__name__)');
+    await page.locator('#code button.primary').click();
+    let typed = '';
+    for (let i = 0; i < 60; i++) { await sleep(1000); typed = ((await page.textContent('[data-code-out]')) ?? '').trim(); if (typed && typed !== 'Running.') break; }
+    console.log(`   Python typed into the page (a sum, then an attempt to list the home folder): ${typed.replace(/\s+/g, ' ').slice(0, 160)}`);
+    await page.screenshot({ path: join(shots, 'real-write-code.png'), fullPage: true });
+  }
   // One command, run once with limits.
   if (process.env.PROVE_COMMAND && (await page.locator('[data-once]').count())) {
     for (const command of process.env.PROVE_COMMAND.split(';;')) {

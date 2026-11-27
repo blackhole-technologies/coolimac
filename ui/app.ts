@@ -182,7 +182,7 @@ async function putOnline(t: { repo: string; branch: string; directory: string; s
 }
 
 async function tryPage(): Promise<void> {
-  const [trials, catalog]: [any[], any[]] = await Promise.all([ui('GET', '/trials'), ui('GET', '/catalog')]);
+  const [trials, catalog, langs]: [any[], any[], any[]] = await Promise.all([ui('GET', '/trials'), ui('GET', '/catalog'), ui('GET', '/code/languages')]);
   const STATE: Record<string, string> = { building: 'Working', running: 'Running', ready: 'Ready: type to it in its terminal', exited: 'Ran and stopped', failed: 'Failed', cannot: 'Cannot run here', asleep: 'Asleep' };
   const rows = trials.map((t) => `<tr><td><div><a href="https://github.com/${esc(t.repo)}" target="_blank" rel="noreferrer">${esc(t.repo)}</a>${t.directory !== '/' ? ` <span class="dim mono">${esc(t.directory)}</span>` : ''}</div><div class="dim">${esc(t.why ?? '')}${t.licence ? ` Licence: ${esc(t.licence)}.` : ' No licence was found.'}</div></td>
     <td><div>${esc(STATE[t.state] ?? t.state)}</div>${t.note ? `<div class="dim" style="max-width:420px;white-space:normal">${esc(t.note)}</div>` : ''}</td>
@@ -194,7 +194,18 @@ async function tryPage(): Promise<void> {
       <td><div class="dim" style="max-width:360px;white-space:normal">${esc(c.why ?? 'Not worked out')}${c.licence ? ` Licence: ${esc(c.licence)}.` : ''}</div></td>
       <td><div>${esc(STATE[c.last_state] ?? c.last_state)}</div><div class="dim">${ago(c.tried_at)}, tried ${c.times} time${c.times === 1 ? '' : 's'}</div></td>
       <td><button class="btn small primary" data-again="${esc(`https://github.com/${c.repo}/tree/${c.branch}${c.directory === '/' ? '' : c.directory}`)}">Try again</button> ${c.videos?.length ? `<button class="btn small" data-cat-videos="${esc(c.key)}">Videos (${c.videos.length})</button>` : ''} <button class="btn small" data-forget="${esc(c.key)}">Forget</button></td></tr>`), 'Nothing has been tried yet.'))
+    + card('Write code and run it', `<form id="code" class="stack"><p class="dim" style="margin:0">Write a piece of code and run it once. It runs on this Mac inside the same seal, with a time and memory limit, in a folder that is removed afterwards. The languages are the ones this Mac has.</p><div class="row" style="gap:8px"><select name="language" style="width:180px">${langs.map((l) => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('')}</select><button class="btn primary">Run</button></div><textarea name="code" class="mono" rows="10" spellcheck="false" style="width:100%">${esc(langs[0]?.sample ?? '')}</textarea><pre class="mono" data-code-out style="max-height:320px;overflow:auto;white-space:pre-wrap;margin:0"></pre></form>`)
     + '<div data-session></div>' });
+  const codeForm = $('#code') as HTMLFormElement;
+  const codeArea = codeForm.querySelector('textarea')!;
+  // Changing the language swaps in its starter, unless the code has been changed from the last starter.
+  codeForm.querySelector('select')!.addEventListener('change', (e) => { const next = langs.find((l) => l.id === (e.target as HTMLSelectElement).value); if (next && langs.some((l) => l.sample === codeArea.value)) codeArea.value = next.sample; });
+  codeForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const out = codeForm.querySelector<HTMLElement>('[data-code-out]')!;
+    out.textContent = 'Running.';
+    void act(async () => { const r = await ui('POST', '/code/run', formData(codeForm)); out.textContent = `${r.output}${r.stopped ? `\n${r.stopped}` : r.code ? `\n[exit code ${r.code}]` : ''}` || '(it printed nothing)'; });
+  });
   for (const b of app.querySelectorAll<HTMLElement>('[data-terminal]')) b.addEventListener('click', () => {
     for (const c of cleanup.splice(0)) c();
     $('[data-session]').innerHTML = `<div class="card"><div class="head"><h2>Terminal</h2><span class="dim">${esc(b.dataset.name ?? '')}, sealed: it cannot reach your files</span></div><div class="term" data-term></div></div>`;
@@ -234,7 +245,7 @@ async function tryPage(): Promise<void> {
   // The same repository again, installed and started on the Mac inside the seal; the browser-tab try is removed.
   for (const b of app.querySelectorAll<HTMLElement>('[data-on-mac]')) b.addEventListener('click', () => void act(async () => { await ui('POST', '/trials', { url: b.dataset.onMac, on_mac: true }); await ui('DELETE', `/trials/${b.dataset.old}`); }).then(() => render()));
   for (const b of app.querySelectorAll<HTMLElement>('[data-remove]')) b.addEventListener('click', () => confirmModal('Remove', 'Stop it and remove its files from this Mac?', 'Remove', async () => { await ui('DELETE', `/trials/${b.dataset.remove}`); void render(); }));
-  if (trials.some((t) => t.state === 'building')) { const timer = setTimeout(() => { if ((location.pathname === '/try' || location.pathname === '/') && !document.querySelector('[data-term]') && !(document.activeElement instanceof HTMLInputElement && document.activeElement.value)) void render(true); }, 4000); cleanup.push(() => clearTimeout(timer)); }
+  if (trials.some((t) => t.state === 'building')) { const timer = setTimeout(() => { if ((location.pathname === '/try' || location.pathname === '/') && !document.querySelector('[data-term]') && !(document.activeElement instanceof HTMLInputElement && document.activeElement.value) && !(document.activeElement instanceof HTMLTextAreaElement) && !(document.activeElement instanceof HTMLSelectElement)) void render(true); }, 4000); cleanup.push(() => clearTimeout(timer)); }
 }
 
 async function projectPage(uuid: string): Promise<void> {

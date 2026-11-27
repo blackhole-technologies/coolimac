@@ -62,6 +62,11 @@ final class TrialStore: ObservableObject {
         Task.detached { for name in left { Engine.removeFolder(of: name) } }
     }
 
+    /// What the code being run from "Write code" has printed, and whether it is still running.
+    @Published var codeOutput = ""
+    @Published var codeBusy = false
+    var codeProcess: Process?
+
     /// Every repository that has been tried, kept between runs of the app (GitTube's catalog).
     @Published var catalog: [CatalogEntry] = Catalog.load()
 

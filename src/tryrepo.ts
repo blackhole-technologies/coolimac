@@ -7,7 +7,8 @@
 // This file asks GitHub's interface for the default branch and the licence, then downloads the files. Nothing of
 // the repository is run outside the seal.
 import type { Server as HttpServer } from 'node:http';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join, sep } from 'node:path';
 import { ctx } from './context.ts';
 import { HttpError } from './teams.ts';
@@ -227,21 +228,67 @@ export async function runOnce(teamId: number, uuid: string, command: string): Pr
   if (!trial.stack || trial.stack === 'page' || trial.state === 'building' || trial.state === 'cannot') throw new HttpError(409, 'There is nothing to run a command in.');
   const dir = nativeDir(trial.uuid);
   if (!existsSync(join(dir, 'src'))) throw new HttpError(410, 'Its files are no longer there. Remove it and try it again.');
+  return limited(dir, { stack: trial.stack as RunPlan['stack'], kind: 'tool', why: '', install: null, start: command, pageFolders: [], tools: trial.tools ?? [], hint: null }, projectOf(trial));
+}
+
+/** Runs a plan's start command once inside the seal, with the time and memory limits, and gives back what it printed. */
+async function limited(dir: string, plan: RunPlan, project?: string): Promise<{ output: string; code: number | null; stopped: string | null }> {
   const log = join(dir, 'output.log');
   const before = existsSync(log) ? readFileSync(log).length : 0;
-  const started = await startProgram(dir, { stack: trial.stack as RunPlan['stack'], kind: 'tool', why: '', install: null, start: command, pageFolders: [], tools: trial.tools ?? [], hint: null }, 'run', projectOf(trial));
+  const started = await startProgram(dir, plan, 'run', project);
   let code: number | null | undefined; let stopped: string | null = null;
   started.child.on('exit', (c) => { code = c; });
   const began = Date.now();
   while (code === undefined) {
     await sleep(250);
-    if (Date.now() - began > runSeconds() * 1000) stopped = `It was stopped: it ran longer than ${Math.round(runSeconds() / 60)} minutes, the most one command may take.`;
-    else if (memoryMb(started) > memoryLimitMb()) stopped = `It was stopped: it was using more than the ${memoryLimitMb()} MB one command may use.`;
+    if (Date.now() - began > runSeconds() * 1000) stopped = `It was stopped: it ran longer than ${Math.round(runSeconds() / 60)} minutes, the most one run may take.`;
+    else if (memoryMb(started) > memoryLimitMb()) stopped = `It was stopped: it was using more than the ${memoryLimitMb()} MB one run may use.`;
     if (stopped) { stopRun(started); break; }
   }
   await sleep(150);
   const output = readFileSync(log).subarray(before).toString('utf8').replace(/^\[starting\]\n/, '');
   return { output: output.slice(-200_000), code: code ?? null, stopped };
+}
+
+// ---------- write code and run it (compiler's editor-and-run, in the languages this Mac has, inside the seal)
+
+interface Language { id: string; name: string; tool: string; file: string; run: string; sample: string }
+const LANGUAGES: Language[] = [
+  { id: 'javascript', name: 'JavaScript', tool: 'node', file: 'main.js', run: 'node main.js', sample: 'console.log("Hello from JavaScript");' },
+  { id: 'typescript', name: 'TypeScript', tool: 'node', file: 'main.ts', run: 'node main.ts', sample: 'const who: string = "TypeScript";\nconsole.log(`Hello from ${who}`);' },
+  { id: 'python', name: 'Python', tool: 'python3', file: 'main.py', run: 'python3 main.py', sample: 'print("Hello from Python")' },
+  { id: 'go', name: 'Go', tool: 'go', file: 'main.go', run: 'go run main.go', sample: 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Hello from Go")\n}' },
+  { id: 'rust', name: 'Rust', tool: 'cargo', file: 'main.rs', run: 'rustc -O -o main main.rs && ./main', sample: 'fn main() {\n    println!("Hello from Rust");\n}' },
+  { id: 'swift', name: 'Swift', tool: 'swiftc', file: 'main.swift', run: 'swiftc -O -o main main.swift && ./main', sample: 'print("Hello from Swift")' },
+  { id: 'c', name: 'C', tool: 'cc', file: 'main.c', run: 'cc -O2 -o main main.c && ./main', sample: '#include <stdio.h>\n\nint main(void) {\n    puts("Hello from C");\n    return 0;\n}' },
+  { id: 'cpp', name: 'C++', tool: 'cc', file: 'main.cpp', run: 'c++ -std=c++17 -O2 -o main main.cpp && ./main', sample: '#include <iostream>\n\nint main() {\n    std::cout << "Hello from C++" << std::endl;\n}' },
+  { id: 'ruby', name: 'Ruby', tool: 'ruby', file: 'main.rb', run: 'ruby main.rb', sample: 'puts "Hello from Ruby"' },
+  { id: 'perl', name: 'Perl', tool: 'perl', file: 'main.pl', run: 'perl main.pl', sample: 'print "Hello from Perl\\n";' },
+  { id: 'php', name: 'PHP', tool: 'php', file: 'main.php', run: 'php main.php', sample: '<?php\necho "Hello from PHP\\n";' },
+  { id: 'bash', name: 'Bash', tool: 'bash', file: 'main.sh', run: 'bash main.sh', sample: 'echo "Hello from Bash"' },
+  { id: 'java', name: 'Java', tool: 'java', file: 'Main.java', run: 'java Main.java', sample: 'public class Main {\n    public static void main(String[] args) {\n        System.out.println("Hello from Java");\n    }\n}' },
+  { id: 'lua', name: 'Lua', tool: 'lua', file: 'main.lua', run: 'lua main.lua', sample: 'print("Hello from Lua")' },
+  { id: 'deno', name: 'Deno', tool: 'deno', file: 'main.ts', run: 'deno run main.ts', sample: 'console.log("Hello from Deno");' },
+  { id: 'bun', name: 'Bun', tool: 'bun', file: 'main.ts', run: 'bun run main.ts', sample: 'console.log("Hello from Bun");' },
+];
+/** Whether a language's tool is really on this Mac. macOS ships a `java` that only says Java is not installed. */
+const usable = (l: Language): boolean => installed(l.tool) && (l.tool !== 'java' || spawnSync('/usr/libexec/java_home', [], { stdio: 'ignore' }).status === 0);
+/** The languages code can be written in here: the ones whose tool is on this Mac. */
+export function languages(): Array<Pick<Language, 'id' | 'name' | 'sample'>> {
+  return LANGUAGES.filter(usable).map(({ id, name, sample }) => ({ id, name, sample }));
+}
+/** Runs a piece of code once, inside the seal, in a folder of its own that is removed afterwards. */
+export async function runCode(language: string, code: string): Promise<{ output: string; code: number | null; stopped: string | null }> {
+  const lang = LANGUAGES.find((l) => l.id === language && usable(l));
+  if (!lang) throw new HttpError(422, 'That language is not on this Mac.');
+  if (!code.trim() || code.length > 200_000) throw new HttpError(422, 'Give some code to run.');
+  const uuid = `scratch${randomUUID().replace(/-/g, "")}`.slice(0, 39);
+  const dir = nativeDir(uuid);
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(join(dir, 'src', lang.file), code);
+  try {
+    return await limited(dir, { stack: 'node', kind: 'tool', why: '', install: null, start: lang.run, pageFolders: [], tools: [lang.tool], hint: null });
+  } finally { removeNativeDir(uuid); }
 }
 
 /** Wakes a sleeping (or stopped) trial: its program is started again from the files already there; nothing is installed again. */
