@@ -12,6 +12,17 @@ enum Main {
         if let i = args.firstIndex(of: "--selftest"), args.count > i + 1 {
             exit(selfTest(folder: URL(fileURLWithPath: args[i + 1])))
         }
+        // Prints the seal the app would write for a folder, so it can be compared with the web app's.
+        if let i = args.firstIndex(of: "--print-seal"), args.count > i + 2, let port = Int(args[i + 2]), let home = Engine.nodeHome() {
+            print(Engine.sealProfile(trial: URL(fileURLWithPath: args[i + 1]).realPath, nodeHome: home, proxyPort: port), terminator: "")
+            exit(0)
+        }
+        // Keeps the proxy running and prints its port, so its refusals can be checked from outside.
+        if args.contains("--proxy-only") {
+            guard let port = try? Egress.start() else { exit(1) }
+            print(port); fflush(stdout)
+            dispatchMain()
+        }
         CoolimacApp.main()
     }
 }
@@ -144,14 +155,14 @@ struct RepoWebView: NSViewRepresentable {
 /// Serves a page's files to the web view. A link that points outside the folder is not followed.
 final class FolderHandler: NSObject, WKURLSchemeHandler {
     private let base: String
-    init(folder: URL) { base = folder.resolvingSymlinksInPath().path }
+    init(folder: URL) { base = folder.realPath.path }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url else { return }
         var file = URL(fileURLWithPath: base).appendingPathComponent(url.path.removingPercentEncoding ?? url.path)
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory), isDirectory.boolValue { file.appendPathComponent("index.html") }
-        let real = file.resolvingSymlinksInPath().path
+        let real = file.realPath.path
         guard real == base || real.hasPrefix(base + "/"), let data = FileManager.default.contents(atPath: real) else {
             task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!)
             task.didFinish()

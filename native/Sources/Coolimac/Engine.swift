@@ -4,6 +4,16 @@
 // anywhere else, and cannot connect to this Mac's own services. The same rules as src/native.ts in the web app.
 import Foundation
 
+extension URL {
+    /// The path with every link resolved, as the system itself sees it (so /tmp becomes /private/tmp).
+    /// Foundation's own version drops the /private prefix, which the seal must not do.
+    var realPath: URL {
+        guard let resolved = realpath(path, nil) else { return self }
+        defer { free(resolved) }
+        return URL(fileURLWithPath: String(cString: resolved))
+    }
+}
+
 enum RunKind: String { case page, node }
 
 enum Plan {
@@ -123,29 +133,43 @@ struct Engine {
         let found = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
             .split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
         guard found.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: found) else { return nil }
-        return URL(fileURLWithPath: found).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
+        return URL(fileURLWithPath: found).realPath.deletingLastPathComponent().deletingLastPathComponent()
     }
 
-    static func sealProfile(trial: URL, nodeHome: URL) -> String {
+    /// The seal, as a macOS sandbox profile. What a sealed program cannot do:
+    /// - read anything under /Users or /Volumes, or other programs' temporary files, except its own folder and Node;
+    /// - write anywhere except its own folder;
+    /// - talk to the Mac's own services (the clipboard, launching other apps, the screen, the keychain, settings,
+    ///   background jobs): every such request is refused except the few a program needs to run at all;
+    /// - see or signal other programs;
+    /// - make any outgoing connection except to the app's proxy (Egress), which passes only public internet addresses.
+    /// It may listen on its own port. Later rules win over earlier ones. The same text as src/native.ts writes.
+    static func sealProfile(trial: URL, nodeHome: URL, proxyPort: Int) -> String {
         let quoted: (String) -> String = { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
         // Node walks down from the top of the disk to find itself and its program, so it must be able to see that
         // each folder on the way exists (their names only, never what is in them).
-        var ancestors = Set<String>()
+        var ancestors: [String] = []
         for start in [trial, nodeHome] {
             var p = start.deletingLastPathComponent()
-            while p.path != "/" && !p.path.isEmpty { ancestors.insert(p.path); p = p.deletingLastPathComponent() }
+            while p.path != "/" && !p.path.isEmpty { if !ancestors.contains(p.path) { ancestors.append(p.path) }; p = p.deletingLastPathComponent() }
         }
-        return """
-        (version 1)
-        (allow default)
-        (deny file-read* (subpath "/Users") (subpath "/Volumes"))
-        (allow file-read-metadata \(ancestors.sorted().map { "(literal \(quoted($0)))" }.joined(separator: " ")))
-        (allow file-read* (subpath \(quoted(trial.path))) (subpath \(quoted(nodeHome.path))))
-        (deny file-write* (subpath "/"))
-        (allow file-write* (subpath \(quoted(trial.path))) (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
-        (deny network-outbound (remote ip "localhost:*"))
-
-        """
+        return [
+            "(version 1)",
+            "(allow default)",
+            "(deny file-read* (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/private/var/tmp\") (subpath \"/Library/Keychains\") (subpath \"/private/var/db/dslocal\"))",
+            "(allow file-read-metadata \(ancestors.map { "(literal \(quoted($0)))" }.joined(separator: " ")))",
+            "(allow file-read* (subpath \(quoted(trial.path))) (subpath \(quoted(nodeHome.path))))",
+            "(deny file-write* (subpath \"/\"))",
+            "(allow file-write* (subpath \(quoted(trial.path))) (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))",
+            "(deny mach-lookup)",
+            "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\") (global-name \"com.apple.system.notification_center\") (global-name \"com.apple.logd\") (global-name \"com.apple.system.logger\") (global-name \"com.apple.diagnosticd\"))",
+            "(deny appleevent-send)",
+            "(deny signal (target others))",
+            "(deny process-info* (target others))",
+            "(deny network-outbound)",
+            "(allow network-outbound (remote ip \"localhost:\(proxyPort)\"))",
+            "",
+        ].joined(separator: "\n")
     }
 
     static func freePort() -> Int {
@@ -177,15 +201,16 @@ struct Engine {
     /// Installs and starts a Node project inside the seal. `folder` is the project's folder inside `<trial>/src`.
     static func startNode(trial: URL, folder: URL, onOutput: @escaping (String) -> Void) throws -> Started {
         guard let home = nodeHome() else { throw EngineError.message("Node was not found on this Mac. Install Node, then try again.") }
-        let real = trial.resolvingSymlinksInPath()
-        let src = folder.resolvingSymlinksInPath()
+        let real = trial.realPath
+        let src = folder.realPath
         guard src.path == real.appendingPathComponent("src").path || src.path.hasPrefix(real.appendingPathComponent("src").path + "/") else {
             throw EngineError.message("That folder is not inside the repository.")
         }
         let fm = FileManager.default
         for d in ["home", "tmp", "npm-cache"] { try fm.createDirectory(at: real.appendingPathComponent(d), withIntermediateDirectories: true) }
+        let proxy = try Egress.start()
         let profile = real.appendingPathComponent("seal.sb")
-        try sealProfile(trial: real, nodeHome: home).write(to: profile, atomically: true, encoding: .utf8)
+        try sealProfile(trial: real, nodeHome: home, proxyPort: proxy).write(to: profile, atomically: true, encoding: .utf8)
         let log = real.appendingPathComponent("output.log")
         fm.createFile(atPath: log.path, contents: nil)
 
@@ -213,6 +238,10 @@ struct Engine {
             "TMPDIR": real.appendingPathComponent("tmp").path,
             "npm_config_cache": real.appendingPathComponent("npm-cache").path,
             "PORT": String(port), "HOST": "127.0.0.1", "NODE_ENV": "production", "CI": "true",
+            // Package managers and most programs reach the internet through the app's proxy with these.
+            "HTTP_PROXY": "http://127.0.0.1:\(proxy)", "HTTPS_PROXY": "http://127.0.0.1:\(proxy)", "http_proxy": "http://127.0.0.1:\(proxy)", "https_proxy": "http://127.0.0.1:\(proxy)",
+            "ALL_PROXY": "http://127.0.0.1:\(proxy)", "npm_config_proxy": "http://127.0.0.1:\(proxy)", "npm_config_https_proxy": "http://127.0.0.1:\(proxy)",
+            "NODE_USE_ENV_PROXY": "1", "NO_PROXY": "", "no_proxy": "",
         ]
         let pipe = Pipe()
         process.standardOutput = pipe
