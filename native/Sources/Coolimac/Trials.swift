@@ -27,6 +27,11 @@ struct Trial: Identifiable {
     /// A command typed to a tool is running.
     var busy: Bool = false
 
+    /// What was pasted, kept so it can be tried again another way.
+    var address = ""
+    /// The person asked for the way that runs on the Mac, though the browser tab would do.
+    var onMac = false
+    var inTab: Bool { plan?.kind == "tab" }
     var isTool: Bool { plan?.kind == "tool" || (plan != nil && plan?.stack != "page" && state == .ready) }
     var hasFiles: Bool { plan != nil && state != .cannot }
 }
@@ -57,10 +62,14 @@ final class TrialStore: ObservableObject {
         update(id) { $0.output = String(($0.output + text).suffix(80_000)) }
     }
 
-    func start(_ input: String) {
+    /// `onMac` asks for the way that installs and starts it on the Mac, though the browser tab would do.
+    func start(_ input: String, onMac: Bool = false) {
         guard let ref = RepoRef.parse(input) else { return }
         let id = UUID().uuidString.lowercased()
-        trials.insert(Trial(id: id, repo: "\(ref.owner)/\(ref.repo)", directory: ref.directory), at: 0)
+        var trial = Trial(id: id, repo: "\(ref.owner)/\(ref.repo)", directory: ref.directory)
+        trial.address = input
+        trial.onMac = onMac
+        trials.insert(trial, at: 0)
         selected = id
         Task {
             do { try await run(id: id, ref: ref) }
@@ -74,19 +83,22 @@ final class TrialStore: ObservableObject {
         try await Engine.download(ref, branch: facts.branch, into: folder(id))
         guard let trial = trials.first(where: { $0.id == id }) else { Engine.removeFolder(of: id); return }
         let dir = project(trial)
-        switch Detect.detect(dir, installed: Engine.installed) {
+        switch Detect.detect(dir, installed: Engine.installed, tab: !trial.onMac) {
         case .cannot(let reason):
             update(id) { $0.state = .cannot; $0.note = reason }
             Engine.removeFolder(of: id)
         case .plan(let plan):
             update(id) { $0.plan = plan; $0.why = plan.why }
             if plan.kind == "page" && plan.install == nil { showPage(id, dir, plan); return }
-            update(id) { $0.note = plan.kind == "server" ? "Installing and starting, sealed by macOS." : "Installing, sealed by macOS." }
-            let started = try Engine.startProgram(trial: folder(id), folder: dir, plan: plan, installOnly: plan.kind != "server") { [weak self] text in
+            // A server and a project run in the browser tab are both something that answers on a port; the second
+            // is the app's own small server handing the repository's files to the page.
+            let serves = plan.kind == "server" || plan.kind == "tab"
+            update(id) { $0.note = plan.kind == "tab" ? "Preparing it for the browser tab. Nothing is installed into it." : serves ? "Installing and starting, sealed by macOS." : "Installing, sealed by macOS." }
+            let started = try Engine.startProgram(trial: folder(id), folder: dir, plan: plan, installOnly: !serves) { [weak self] text in
                 Task { @MainActor in self?.append(id, text) }
             }
             processes[id] = started.process
-            if plan.kind == "server" { await waitForServer(id, started) } else { await waitForInstall(id, started, dir, plan) }
+            if serves { await waitForServer(id, started) } else { await waitForInstall(id, started, dir, plan) }
         }
     }
 
@@ -120,6 +132,13 @@ final class TrialStore: ObservableObject {
         update(id) { $0.state = .ready; $0.note = plan.hint.map { "Installed. Try: \($0)" } ?? "Installed. Type a command to use it." }
     }
 
+    /// The same repository again, installed and started on the Mac inside the seal; the browser-tab try is removed.
+    func runOnMac(_ id: String) {
+        guard let trial = trials.first(where: { $0.id == id }), !trial.address.isEmpty else { return }
+        remove(id)
+        start(trial.address, onMac: true)
+    }
+
     /// A server is up when its own port answers, or when any port it opened answers (a program that ignores $PORT).
     private func waitForServer(_ id: String, _ started: Engine.Started) async {
         for i in 0..<1800 {
@@ -130,7 +149,7 @@ final class TrialStore: ObservableObject {
                 let wide = Engine.listening(started.process).contains { $0.wide }
                 update(id) {
                     $0.state = .running; $0.port = port
-                    $0.note = wide ? "While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that." : ""
+                    $0.note = $0.plan?.kind == "tab" ? "It runs in the browser tab: nothing was installed into it, and none of its code runs on this Mac. If it does not look right, run it on the Mac instead." : wide ? "While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that." : ""
                 }
                 watch(id: id, process: started.process)
                 return

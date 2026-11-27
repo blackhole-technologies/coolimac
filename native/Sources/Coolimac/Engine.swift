@@ -173,12 +173,12 @@ struct Engine {
     /// does). Node and Python programs are made to listen on this Mac only by `loopbackHooks`; for any other
     /// program `listening` reports when it listens more widely, and the trial says so.
     /// Later rules win over earlier ones. The same text as src/native.ts writes.
-    static func sealProfile(trial: URL, proxyPort: Int, readable: [String]) -> String {
+    static func sealProfile(trial: URL, proxyPort: Int, readable: [String], writable: [String] = []) -> String {
         let quoted: (String) -> String = { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
         // A program walks down from the top of the disk to find itself, so it must be able to see that each folder
         // on the way exists (their names only, never what is in them).
         var ancestors: [String] = []
-        for start in [trial.path] + readable {
+        for start in [trial.path] + readable + writable {
             var p = URL(fileURLWithPath: start).deletingLastPathComponent()
             while p.path != "/" && !p.path.isEmpty { if !ancestors.contains(p.path) { ancestors.append(p.path) }; p = p.deletingLastPathComponent() }
         }
@@ -187,9 +187,9 @@ struct Engine {
             "(allow default)",
             "(deny file-read* (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/private/var/tmp\") (subpath \"/Library/Keychains\") (subpath \"/private/var/db/dslocal\"))",
             "(allow file-read-metadata \(ancestors.map { "(literal \(quoted($0)))" }.joined(separator: " ")))",
-            "(allow file-read* (subpath \(quoted(trial.path)))\(readable.map { " (subpath \(quoted($0)))" }.joined()))",
+            "(allow file-read* (subpath \(quoted(trial.path)))\((readable + writable).map { " (subpath \(quoted($0)))" }.joined()))",
             "(deny file-write* (subpath \"/\"))",
-            "(allow file-write* (subpath \(quoted(trial.path))) (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))",
+            "(allow file-write* (subpath \(quoted(trial.path)))\(writable.map { " (subpath \(quoted($0)))" }.joined()) (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))",
             "(deny mach-lookup)",
             "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\") (global-name \"com.apple.system.notification_center\") (global-name \"com.apple.logd\") (global-name \"com.apple.system.logger\") (global-name \"com.apple.diagnosticd\") (global-name \"com.apple.trustd\") (global-name \"com.apple.trustd.agent\"))",
             "(deny appleevent-send)",
@@ -290,12 +290,21 @@ struct Engine {
 
     struct Started { let process: Process; let port: Int; let log: URL }
 
-    private static func prepare(trial: URL, tools: [String]) throws -> (real: URL, profile: URL, proxy: Int) {
+    /// The app's own program that serves a project to the browser tab (built from src/tab/server.ts into the app).
+    static var tabFolder: URL { (Bundle.main.resourceURL ?? URL(fileURLWithPath: "/")).appendingPathComponent("tab").realPath }
+    /// The one store of packages shared by every repository run in the browser tab. It is kept between runs.
+    static var tabStore: URL {
+        let d = trialsRoot.deletingLastPathComponent().appendingPathComponent("packages", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d.realPath
+    }
+
+    private static func prepare(trial: URL, tools: [String], tab: Bool = false) throws -> (real: URL, profile: URL, proxy: Int) {
         let proxy = try Egress.start()
         let real = trial.realPath
         for d in ["home", "tmp", "cache"] { try FileManager.default.createDirectory(at: real.appendingPathComponent(d), withIntermediateDirectories: true) }
         let profile = real.appendingPathComponent("seal.sb")
-        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools)).write(to: profile, atomically: true, encoding: .utf8)
+        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools) + (tab ? [tabFolder.path] : []), writable: tab ? [tabStore.path] : []).write(to: profile, atomically: true, encoding: .utf8)
         return (real, profile, proxy)
     }
 
@@ -308,8 +317,8 @@ struct Engine {
 
     /// Starts a shell command inside the seal, in the project's folder. Its output is appended to `<trial>/output.log`
     /// and handed to `onOutput`. perl gives it a session of its own, so stopping it stops everything it started.
-    static func runSealed(trial: URL, folder: URL, tools: [String], command: String, onOutput: @escaping (String) -> Void) throws -> Started {
-        let (real, profile, proxy) = try prepare(trial: trial, tools: tools)
+    static func runSealed(trial: URL, folder: URL, tools: [String], command: String, tab: Bool = false, onOutput: @escaping (String) -> Void) throws -> Started {
+        let (real, profile, proxy) = try prepare(trial: trial, tools: tools, tab: tab)
         let src = try projectFolder(real, folder)
         let port = freePort()
         let log = real.appendingPathComponent("output.log")
@@ -318,7 +327,9 @@ struct Engine {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
         process.arguments = ["-e", "use POSIX; POSIX::setsid(); exec @ARGV or die $!;", "/usr/bin/sandbox-exec", "-f", profile.path, "/bin/sh", "-c", command]
         process.currentDirectoryURL = src
-        process.environment = sealedEnv(trial: real, tools: tools, port: port, proxy: proxy).merging(try loopbackHooks(real)) { $1 }
+        var environment = sealedEnv(trial: real, tools: tools, port: port, proxy: proxy).merging(try loopbackHooks(real)) { $1 }
+        if tab { environment["COOLIMAC_TAB_SERVER"] = tabFolder.appendingPathComponent("server.mjs").path; environment["COOLIMAC_TAB_STORE"] = tabStore.path }
+        process.environment = environment
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -342,7 +353,7 @@ struct Engine {
         if let install = plan.install { steps.append("echo \"[installing]\" && \(install)") }
         if !installOnly, let start = plan.start { steps.append("echo \"[starting]\" && \(start)") }
         if steps.isEmpty { steps.append("true") }
-        return try runSealed(trial: trial, folder: folder, tools: plan.tools, command: steps.joined(separator: " && "), onOutput: onOutput)
+        return try runSealed(trial: trial, folder: folder, tools: plan.tools, command: steps.joined(separator: " && "), tab: plan.kind == "tab", onOutput: onOutput)
     }
 
     /// What the program and everything it started are listening on, read from outside the seal: each port, and

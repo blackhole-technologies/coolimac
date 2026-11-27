@@ -180,6 +180,7 @@ struct Detail: View {
                                 .accessibilityLabel("Open in browser").accessibilityIdentifier("open-in-browser")
                             Button("Stop") { store.stop(trial.id) }.accessibilityLabel("Stop").accessibilityIdentifier("stop")
                         }
+                        if trial.inTab && trial.state != .working { Button("Run on the Mac instead") { store.runOnMac(trial.id) }.accessibilityLabel("Run on the Mac instead").accessibilityIdentifier("run-on-mac") }
                         if trial.hasFiles && trial.state != .working { Button("Keep a copy…") { keep(trial) }.accessibilityLabel("Keep a copy").accessibilityIdentifier("keep-a-copy") }
                         Button("Remove", role: .destructive) { store.remove(trial.id) }.accessibilityLabel("Remove").accessibilityIdentifier("remove")
                     }
