@@ -17,7 +17,7 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
-import { removeTrial, startTrial, trialOutput, trialShell, trialsOf } from './tryrepo.ts';
+import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf } from './tryrepo.ts';
 import { engineSealed, machineEnabled } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
 import { wideListeners } from './exposure.ts';
@@ -222,6 +222,13 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   if (path === '/notifications/test' && method === 'POST') { requireRole('admin'); return send(res, 200, await testNotification(teamId)); }
   if (path === '/trials' && method === 'GET') return send(res, 200, trialsOf(teamId));
   if (path === '/trials' && method === 'POST') { requireRole('admin'); return send(res, 201, await startTrial(teamId, String(body.url ?? ''))); }
+  const dlMatch = /^\/trials\/([\w-]+)\/download$/.exec(path);
+  if (dlMatch && method === 'GET') {
+    const { stream, name } = trialArchive(teamId, dlMatch[1]!);
+    res.writeHead(200, { 'content-type': 'application/gzip', 'content-disposition': `attachment; filename="${name.replace(/[^A-Za-z0-9._-]/g, '_')}"`, 'cache-control': 'no-store' });
+    stream.pipe(res);
+    return;
+  }
   const outMatch = /^\/trials\/([\w-]+)\/output$/.exec(path);
   if (outMatch && method === 'GET') return send(res, 200, trialOutput(teamId, outMatch[1]!));
   const trialMatch = /^\/trials\/([\w-]+)$/.exec(path);

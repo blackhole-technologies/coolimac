@@ -362,6 +362,26 @@ struct Engine {
         return found.map { (port: $0.key, wide: $0.value) }.sorted { $0.port < $1.port }
     }
 
+    /// The memory, in megabytes, used right now by the program and everything it started (read from outside the seal).
+    static func memoryMb(_ process: Process) -> Int {
+        let ps = Process()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-o", "rss=", "-g", String(process.processIdentifier)]
+        let pipe = Pipe()
+        ps.standardOutput = pipe
+        ps.standardError = Pipe()
+        guard (try? ps.run()) != nil else { return 0 }
+        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        ps.waitUntilExit()
+        return text.split(separator: "\n").reduce(0) { $0 + (Int($1.trimmingCharacters(in: .whitespaces)) ?? 0) } / 1024
+    }
+
+    /// The most memory one trial may use before it is stopped. COOLIMAC_MAX_MEMORY_MB changes it.
+    static var memoryLimitMb: Int {
+        if let n = ProcessInfo.processInfo.environment["COOLIMAC_MAX_MEMORY_MB"].flatMap(Int.init), n >= 64 { return n }
+        return 4096
+    }
+
     /// Stops a sealed program and everything it started.
     static func stop(_ process: Process) {
         guard process.isRunning else { return }

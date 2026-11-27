@@ -251,6 +251,24 @@ export function listening(run: NativeRun): Array<{ port: number; wide: boolean }
 }
 export const listeningPorts = (run: NativeRun): number[] => listening(run).map((l) => l.port);
 
+/** The memory, in megabytes, used right now by the program and everything it started (read from outside the seal). */
+export function memoryMb(run: NativeRun): number {
+  if (!run.child.pid) return 0;
+  const r = spawnSync('/bin/ps', ['-o', 'rss=', '-g', String(run.child.pid)], { encoding: 'utf8' });
+  return Math.round((r.stdout ?? '').split('\n').reduce((sum, line) => sum + (Number(line.trim()) || 0), 0) / 1024);
+}
+
+/** The most memory one trial may use before it is stopped. COOLIMAC_MAX_MEMORY_MB changes it. */
+export function memoryLimitMb(): number {
+  const n = Number(process.env.COOLIMAC_MAX_MEMORY_MB);
+  return Number.isFinite(n) && n >= 64 ? n : 4096;
+}
+
+/** Packs a trial's files (as downloaded, without what installing added) into a .tar.gz, for the person to keep. */
+export function archive(dir: string): ChildProcess {
+  return spawn('/usr/bin/tar', ['-czf', '-', '-C', join(realpathSync(dir), 'src'), '--exclude', 'node_modules', '--exclude', '.venv', '--exclude', 'target', '--exclude', '.coolimac-app', '.'], { stdio: ['ignore', 'pipe', 'ignore'] });
+}
+
 export function lastLines(log: string, n = 3): string {
   try { return readFileSync(log, 'utf8').trim().split('\n').slice(-n).join(' | ').slice(0, 300); } catch { return ''; }
 }

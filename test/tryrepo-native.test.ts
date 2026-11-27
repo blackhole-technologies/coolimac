@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { boot } from '../src/bootstrap.ts';
 import { registerRootUser, rootTeam } from '../src/teams.ts';
 import { nativeDir } from '../src/native.ts';
-import { removeTrial, startTrial, stopAllTrials, trialOutput, trialShell, trialsOf } from '../src/tryrepo.ts';
+import { removeTrial, startTrial, stopAllTrials, trialArchive, trialOutput, trialShell, trialsOf } from '../src/tryrepo.ts';
 
 const realFetch = globalThis.fetch;
 const work = mkdtempSync(join(tmpdir(), 'coolify-try-'));
@@ -108,6 +108,7 @@ func main() {
 	http.ListenAndServe(":"+os.Getenv("PORT"), nil)
 }
 ` });
+  makeRepo('hungry', { 'package.json': JSON.stringify({ name: 'hungry', version: '1.0.0', scripts: { start: 'node server.js' } }), 'server.js': `const keep = []; for (let i = 0; i < 30; i++) keep.push(Buffer.alloc(10 * 1024 * 1024, 1)); require('http').createServer((q, s) => s.end(String(keep.length))).listen(process.env.PORT);` });
   makeRepo('page', { 'index.html': '<!doctype html><title>page</title><h1>hello from a plain page</h1>', 'style.css': 'h1{color:teal}' }, { name: 'leak.txt', target: join(work, 'secret.txt') });
 
   // GitHub's stand-in. Requests to anything else (the programs under test on 127.0.0.1) go out for real.
@@ -263,4 +264,31 @@ test('a program that cannot be kept to this Mac (Go here) runs, and the trial sa
   assert.equal(t.state, 'running', `${t.note ?? ''}\n${trialOutput(rootTeam().id, t.uuid)}`);
   assert.match(t.note ?? '', /other devices on your network can reach it/);
   await removeTrial(rootTeam().id, t.uuid);
+});
+
+test('a trial\'s files can be kept: the download is the repository as fetched, without what installing added', async () => {
+  const t = await settled((await startTrial(rootTeam().id, 'me/probe')).uuid);
+  assert.equal(t.files, true);
+  const { stream, name } = trialArchive(rootTeam().id, t.uuid);
+  assert.equal(name, 'probe.tar.gz');
+  const chunks: Buffer[] = [];
+  for await (const c of stream) chunks.push(c as Buffer);
+  const listing = execFileSync('/usr/bin/tar', ['-tzf', '-'], { input: Buffer.concat(chunks), encoding: 'utf8' });
+  assert.match(listing, /\.\/server\.js/);
+  assert.match(listing, /\.\/package\.json/);
+  assert.doesNotMatch(listing, /node_modules/);
+  await removeTrial(rootTeam().id, t.uuid);
+});
+
+test('a program that uses more memory than one trial may is stopped, and the trial says why', async () => {
+  process.env.COOLIMAC_MAX_MEMORY_MB = '64';
+  try {
+    const t = await settled((await startTrial(rootTeam().id, 'me/hungry')).uuid);
+    assert.equal(t.state, 'running', t.note ?? '');
+    let after = t;
+    for (let i = 0; i < 60 && after.state === 'running'; i++) { await new Promise((r) => setTimeout(r, 500)); after = trialsOf(rootTeam().id).find((x) => x.uuid === t.uuid)!; }
+    assert.equal(after.state, 'exited');
+    assert.match(after.note ?? '', /stopped because it was using \d+ MB of memory, more than the 64 MB/);
+    await removeTrial(rootTeam().id, t.uuid);
+  } finally { delete process.env.COOLIMAC_MAX_MEMORY_MB; }
 });

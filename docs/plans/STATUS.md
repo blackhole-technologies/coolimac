@@ -1,7 +1,7 @@
 # Coolify for macOS Plans — Status
 
 **Last updated:** 2026-11-27
-**State:** Three plans. The build plan (T1–T13) is closed. The sealed-engine plan stopped after step E. The no-machine plan of 2026-11-27 is the current one: repos run directly on the Mac sealed by macOS, in the web app and in a native Swift app; both were built and checked with the session's own probe program, and no real GitHub repository has been run yet.
+**State:** Three plans. The build plan (T1–T13) is closed. The sealed-engine plan stopped after step E. The no-machine plan of 2026-11-27 is the current one: repos run directly on the Mac sealed by macOS, in the web app and in a native Swift app, for pages, Node, Python, Go, Rust and command-line tools. `npm test` is 103 of 103, with tests that run escape attempts under the real seal and tests that hold the two apps to the same decisions and the same seal. No real GitHub repository has been run yet.
 **Awaiting owner:** to paste a real repository into the web app and into `native/build/Coolimac.app` and see whether it runs (the session is not allowed to run third-party repositories by itself).
 
 ## Index
@@ -10,4 +10,4 @@
 |---|---|---|
 | [2026-11-22-coolify-macos-build-plan.md](2026-11-22-coolify-macos-build-plan.md) | Architecture choices and tickets T1–T13 | complete · 13 of 13 done |
 | [2026-11-26-sealed-engine-steps.md](2026-11-26-sealed-engine-steps.md) | Steps A–F from the second audit; what step A built and its checks | stopped · A to E done, D2 and F not to be done here |
-| [2026-11-27-no-machine-web-and-native.md](2026-11-27-no-machine-web-and-native.md) | Running repos with no Linux machine: the seal, the web app, the native Swift app; checks; what is unchecked | current · N1–N3 done, N4–N6 open |
+| [2026-11-27-no-machine-web-and-native.md](2026-11-27-no-machine-web-and-native.md) | Running repos with no Linux machine: what the seal refuses, how a repo is run, what each app has, the checks, what is unchecked | current · N1–N6 done, N7 awaits the owner, N8 not started |

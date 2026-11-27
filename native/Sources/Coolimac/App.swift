@@ -34,8 +34,42 @@ enum Main {
             print(port); fflush(stdout)
             dispatchMain()
         }
+        // Draws the window's contents with sample trials into a picture, so the layout can be looked at without the screen.
+        if let png = value("--render") { MainActor.assumeIsolated { render(to: URL(fileURLWithPath: png), selecting: value("--render", 2) ?? "tool") }; exit(0) }
         CoolimacApp.main()
     }
+}
+
+@MainActor
+func render(to file: URL, selecting which: String) {
+    let store = TrialStore()
+    var tool = Trial(id: "tool", repo: "me/greet", directory: "")
+    tool.plan = RunPlan(stack: "node", kind: "tool", why: "A Node command-line tool. It is installed, and you type to it in its terminal.", install: "npm install", start: nil, pageFolders: [], tools: ["node"], hint: "node cli.js --help   (the tool is \"greet\")")
+    tool.why = tool.plan!.why; tool.state = .ready; tool.licence = "MIT"; tool.note = "Installed. Try: node cli.js --help"
+    tool.output = "[installing]\n\nadded 12 packages in 2s\n\n$ node cli.js --help\nUsage: greet [name]\n"
+    var server = Trial(id: "server", repo: "me/site", directory: "apps/web")
+    server.plan = RunPlan(stack: "go", kind: "server", why: "A Go program that serves a page. It is built, then started.", install: "go build", start: "./app", pageFolders: [], tools: ["go"], hint: nil)
+    server.why = server.plan!.why; server.state = .running; server.port = 54321; server.licence = "Apache-2.0"
+    server.note = "While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that."
+    server.output = "[installing]\n[starting]\nlistening on :54321\n"
+    var working = Trial(id: "working", repo: "me/big-app", directory: ""); working.note = "Installing and starting, sealed by macOS."
+    var failed = Trial(id: "failed", repo: "me/broken", directory: ""); failed.state = .failed; failed.why = "A Node project. It is started with its own \"start\" script, using npm."
+    failed.note = "It stopped while installing or starting (exit code 1). The last thing it printed: Error: Cannot find module 'express'"
+    var cannot = Trial(id: "cannot", repo: "me/docker-only", directory: ""); cannot.state = .cannot; cannot.note = "It only says how to run in Docker, which needs a Linux machine. This app does not use one."
+    store.trials = [tool, server, working, failed, cannot]
+    store.selected = which
+    // A real window that is never put on screen: standard Mac controls only draw inside one.
+    _ = NSApplication.shared
+    let host = NSHostingView(rootView: ContentView().environmentObject(store).frame(width: 1100, height: 700).background(Color(nsColor: .windowBackgroundColor)))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    for _ in 0..<5 { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { print("could not render"); return }
+    host.cacheDisplay(in: host.bounds, to: rep)
+    guard let data = rep.representation(using: .png, properties: [:]) else { print("could not render"); return }
+    try? data.write(to: file)
+    print("rendered \(file.path)")
 }
 
 struct CoolimacApp: App {

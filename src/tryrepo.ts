@@ -12,7 +12,7 @@ import { join, sep } from 'node:path';
 import { ctx } from './context.ts';
 import { HttpError } from './teams.ts';
 import { detect, type RunPlan } from './detect.ts';
-import { answers, download, installed, lastLines, listening, listeningPorts, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
+import { answers, archive, download, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
 import { stopEgress } from './egress.ts';
 import type { Trial } from './types.ts';
 
@@ -150,18 +150,29 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
   else setTrial(trial.id, { state: 'failed', note: 'It did not open a page within thirty minutes.' });
 }
 
-/** Marks a running trial as stopped when its program ends by itself. */
+/** Marks a running trial as stopped when its program ends by itself, and stops it if it uses more memory than one trial may. */
 function watch(trialId: number, started: NativeRun): void {
+  const guard = setInterval(() => {
+    if (live.get(trialId)?.run !== started) { clearInterval(guard); return; }
+    const used = memoryMb(started);
+    if (used <= memoryLimitMb()) return;
+    clearInterval(guard);
+    live.delete(trialId);
+    stopRun(started);
+    setTrial(trialId, { state: 'exited', urls: [], note: `It was stopped because it was using ${used} MB of memory, more than the ${memoryLimitMb()} MB one trial may use.` });
+  }, 10000);
+  guard.unref();
   started.child.on('exit', (code) => {
+    clearInterval(guard);
     if (live.get(trialId)?.run !== started) return;
     live.delete(trialId);
     setTrial(trialId, { state: 'exited', urls: [], note: `Its program stopped (exit code ${code ?? 'none'}). ${lastLines(started.log)}`.trim() });
   });
 }
 
-export function trialsOf(teamId: number): Array<Trial & { application_path: string | null; status: string | null; output: boolean; terminal: boolean }> {
+export function trialsOf(teamId: number): Array<Trial & { application_path: string | null; status: string | null; output: boolean; terminal: boolean; files: boolean }> {
   return ctx().store.all('trials').filter((t) => t.team_id === teamId).sort((a, b) => b.id - a.id)
-    .map((t) => ({ ...t, application_path: null, status: null, output: !!t.stack && t.stack !== 'page', terminal: !!t.stack && t.stack !== 'page' && t.state !== 'building' && t.state !== 'cannot' }));
+    .map((t) => ({ ...t, application_path: null, status: null, output: !!t.stack && t.stack !== 'page', terminal: !!t.stack && t.stack !== 'page' && t.state !== 'building' && t.state !== 'cannot', files: !!t.stack && t.state !== 'building' && t.state !== 'cannot' }));
 }
 
 function owned(teamId: number, uuid: string): Trial {
@@ -181,6 +192,13 @@ export async function trialShell(teamId: number, uuid: string): Promise<{ file: 
   const trial = owned(teamId, uuid);
   if (!trial.stack || trial.stack === 'page' || !existsSync(nativeDir(trial.uuid))) throw new HttpError(400, 'This trial has no terminal.');
   return sealedShell(nativeDir(trial.uuid), { tools: trial.tools ?? [] }, projectOf(trial));
+}
+
+/** A trial's files as a .tar.gz stream, and a name for it. */
+export function trialArchive(teamId: number, uuid: string): { stream: NodeJS.ReadableStream; name: string } {
+  const trial = owned(teamId, uuid);
+  if (!existsSync(join(nativeDir(trial.uuid), 'src'))) throw new HttpError(404, 'Its files are no longer here.');
+  return { stream: archive(nativeDir(trial.uuid)).stdout!, name: `${trial.repo.split('/').pop()}.tar.gz` };
 }
 
 function stop(trialId: number): void {

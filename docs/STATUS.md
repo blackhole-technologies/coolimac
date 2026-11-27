@@ -1,7 +1,7 @@
 # Coolify for macOS Docs — Status
 
 **Last updated:** 2026-11-27
-**State:** Coolimac runs a pasted GitHub repo directly on the Mac, sealed by macOS, with no Linux machine: as a web app (`node bin/coolify.ts`, port 8389) and as a native Swift app (`native/build/Coolimac.app`, built by `node scripts/build-native.ts`). A plain web page and a Node project can run; Python, Rust, Go and Docker-only repos are turned away with the reason. Checked with the session's own probe program and tests (58 of 58); no real GitHub repository has been run yet. The original Coolify-style screens (servers, deployments, databases, proxy) need the Linux machine and are off unless `COOLIFY_ENGINE=machine`.
+**State:** Coolimac runs a pasted GitHub repo directly on the Mac, sealed by macOS, with no Linux machine: as a web app (`node bin/coolify.ts`, port 8389) and as a native Swift app (`native/build/Coolimac.app`, built by `node scripts/build-native.ts`). Pages, Node, Python, Go and Rust programs and command-line tools can run; Docker-only repos are turned away with the reason. What the seal refuses, and the one thing it cannot stop, are in the no-machine plan. Checked with the session's own stand-in repositories and probes: `npm test` 103 of 103. No real GitHub repository has been run yet. The original Coolify-style screens (servers, deployments, databases, proxy) need the Linux machine and are off unless `COOLIFY_ENGINE=machine`.
 **Awaiting owner:** to try a real repository in both apps.
 
 ## Index

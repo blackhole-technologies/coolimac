@@ -144,8 +144,21 @@ final class TrialStore: ObservableObject {
         }
     }
 
-    /// Marks a running trial as stopped when its program ends by itself.
+    /// Marks a running trial as stopped when its program ends by itself, and stops it if it uses more memory than one trial may.
     private func watch(id: String, process: Process) {
+        Task {
+            while processes[id] === process && process.isRunning {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                guard processes[id] === process else { return }
+                let used = Engine.memoryMb(process)
+                if used > Engine.memoryLimitMb {
+                    processes[id] = nil
+                    Engine.stop(process)
+                    update(id) { $0.state = .stopped; $0.port = nil; $0.note = "It was stopped because it was using \(used) MB of memory, more than the \(Engine.memoryLimitMb) MB one trial may use." }
+                    return
+                }
+            }
+        }
         Task.detached {
             process.waitUntilExit()
             await MainActor.run {
