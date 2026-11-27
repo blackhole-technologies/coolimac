@@ -181,13 +181,17 @@ struct Detail: View {
                             Button("Stop") { store.stop(trial.id) }.accessibilityLabel("Stop").accessibilityIdentifier("stop")
                         }
                         if trial.inTab && trial.state != .working { Button("Run on the Mac instead") { store.runOnMac(trial.id) }.accessibilityLabel("Run on the Mac instead").accessibilityIdentifier("run-on-mac") }
+                        if trial.hasFiles && trial.state != .working { Button("Put it online…") { store.putOnline(trial.id) }.accessibilityLabel("Put it online").accessibilityIdentifier("put-online") }
                         if trial.hasFiles && trial.state != .working { Button("Keep a copy…") { keep(trial) }.accessibilityLabel("Keep a copy").accessibilityIdentifier("keep-a-copy") }
                         Button("Remove", role: .destructive) { store.remove(trial.id) }.accessibilityLabel("Remove").accessibilityIdentifier("remove")
                     }
                 }
                 .padding(10)
+                if !trial.onlineNote.isEmpty {
+                    Text(trial.onlineNote).font(.callout).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 8)
+                }
                 if !trial.note.isEmpty && trial.state == .running {
-                    Text(trial.note).font(.callout).foregroundStyle(.orange).padding(.horizontal, 10).padding(.bottom, 8)
+                    Text(trial.note).font(.callout).foregroundStyle(trial.inTab ? Color.secondary : Color.orange).padding(.horizontal, 10).padding(.bottom, 8)
                 }
                 Divider()
                 if trial.state == .running, let folder = trial.pageFolder {

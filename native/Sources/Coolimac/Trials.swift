@@ -27,6 +27,10 @@ struct Trial: Identifiable {
     /// A command typed to a tool is running.
     var busy: Bool = false
 
+    /// The branch that was fetched.
+    var branch = "main"
+    /// Said when putting it online could not be handed to the web app.
+    var onlineNote = ""
     /// What was pasted, kept so it can be tried again another way.
     var address = ""
     /// The person asked for the way that runs on the Mac, though the browser tab would do.
@@ -79,7 +83,7 @@ final class TrialStore: ObservableObject {
 
     private func run(id: String, ref: RepoRef) async throws {
         let facts = try await Engine.facts(ref)
-        update(id) { $0.licence = facts.licence; $0.note = "Downloading." }
+        update(id) { $0.licence = facts.licence; $0.branch = facts.branch; $0.note = "Downloading." }
         try await Engine.download(ref, branch: facts.branch, into: folder(id))
         guard let trial = trials.first(where: { $0.id == id }) else { Engine.removeFolder(of: id); return }
         let dir = project(trial)
@@ -130,6 +134,21 @@ final class TrialStore: ObservableObject {
         guard code == 0 else { let last = lastLines(id); update(id) { $0.state = .failed; $0.note = "Installing failed (exit code \(code)). The last thing it printed: \(last)" }; return }
         if plan.kind == "page" { showPage(id, dir, plan); return }
         update(id) { $0.state = .ready; $0.note = plan.hint.map { "Installed. Try: \($0)" } ?? "Installed. Type a command to use it." }
+    }
+
+    /// Putting a repository on a server of the person's own is the web app's work (servers, deployments, addresses):
+    /// this hands the repository to it, opened in the browser at its "Put it online" form.
+    func putOnline(_ id: String) {
+        guard let trial = trials.first(where: { $0.id == id }) else { return }
+        let webApp = 8389
+        guard Engine.answers(port: webApp) else {
+            update(id) { $0.onlineNote = "Putting it online is done by the Coolimac web app, which is not running. Start it (node bin/coolify.ts in the project folder), then press this again." }
+            return
+        }
+        var parts = URLComponents(string: "http://127.0.0.1:\(webApp)/")!
+        parts.queryItems = [URLQueryItem(name: "online", value: trial.repo), URLQueryItem(name: "branch", value: trial.branch), URLQueryItem(name: "dir", value: trial.directory.isEmpty ? "/" : "/" + trial.directory), URLQueryItem(name: "stack", value: trial.plan?.stack ?? "")]
+        update(id) { $0.onlineNote = "" }
+        if let url = parts.url { NSWorkspace.shared.open(url) }
     }
 
     /// The same repository again, installed and started on the Mac inside the seal; the browser-tab try is removed.

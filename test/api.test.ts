@@ -130,6 +130,12 @@ test('servers, keys, proxy and teams routes (R-28)', async () => {
   assert.deepEqual(((await call('GET', `/api/v1/servers/${sUuid}/domains`, tokens.all)).body as unknown[]).length, 1);
   assert.equal((await call('GET', `/api/v1/servers/${sUuid}`, tokens.other)).status, 404);
   assert.equal((await call('DELETE', `/api/v1/servers/${ctx().store.get('servers', 0)!.uuid}`, tokens.all)).status, 400);
+  // What "Put it online" does for a tried repository: an application on the remote server, made from its address.
+  const projectUuid = ((await call('POST', '/api/v1/projects', tokens.all, { name: 'online' })).body as { uuid: string }).uuid;
+  const online = await call('POST', '/api/v1/applications/public', tokens.all, { project_uuid: projectUuid, environment_name: 'production', server_uuid: sUuid, name: 'Solar-System-3D', git_repository: 'https://github.com/N3rson/Solar-System-3D', git_branch: 'main', base_directory: '/', build_pack: 'railpack', ports_exposes: '3000' });
+  assert.equal(online.status, 201, JSON.stringify(online.body));
+  const made = (await call('GET', `/api/v1/applications/${(online.body as { uuid: string }).uuid}`, tokens.all)).body as { git_repository: string; build_pack: string };
+  assert.deepEqual([made.git_repository, made.build_pack], ['https://github.com/N3rson/Solar-System-3D', 'railpack']);
   assert.equal((await call('GET', '/api/v1/teams', tokens.all)).status, 200);
   assert.equal(((await call('GET', '/api/v1/team/members', tokens.all)).body as unknown[]).length, 1);
 });

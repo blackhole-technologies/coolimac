@@ -246,8 +246,10 @@ const BUILD: BuildOptions & { write: false } = {
   bundle: true, format: 'esm', target: 'es2022', platform: 'browser', minify: true, write: false, logLevel: 'silent',
   mainFields: ['browser', 'module', 'main'], conditions: ['browser', 'module', 'default'],
   define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' },
-  loader: { '.css': 'empty', '.svg': 'dataurl', '.png': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl' },
+  loader: { '.svg': 'dataurl', '.png': 'dataurl', '.jpg': 'dataurl', '.gif': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' },
 };
+/** Changed whenever bundling changes, so bundles kept on disk from before are made again. */
+const BUNDLER = '2';
 
 /** The file a package import resolves to for a browser. */
 async function resolved(spec: string, dir: string): Promise<string> {
@@ -289,6 +291,11 @@ function shared(spec: string, name: string): Plugin {
       return { path: `/__esm__/${args.path}`, external: true };
     });
     b.onResolve({ filter: /^\/__esm__\// }, (args) => ({ path: args.path, external: true }));
+    // A stylesheet a package imports from its own code (component libraries do) goes into the page with it.
+    b.onLoad({ filter: /\.css$/ }, (args) => {
+      const css = readFileSync(args.path, 'utf8');
+      return { contents: `{const s=document.createElement("style");s.dataset.file=${JSON.stringify(relative(store, args.path))};s.textContent=${JSON.stringify(css)};document.head.appendChild(s);}`, loader: 'js' };
+    });
     b.onLoad({ filter: /.*/, namespace: 'required' }, (args) => { const u = JSON.stringify(`/__esm__/${args.path}`); return { contents: `export * from ${u}; import * as __ns from ${u}; export default (__ns.default ?? __ns);`, loader: 'js' }; });
   } };
 }
@@ -299,7 +306,7 @@ function bundle(spec: string): Promise<string> {
     job = (async () => {
       const { name } = splitSpec(spec);
       const dir = await inStore(name);
-      const cache = join(dir, '.bundles', createHash('sha1').update(`${spec}\n${Object.keys(deps).sort().join(',')}`).digest('hex') + '.js');
+      const cache = join(dir, '.bundles', createHash('sha1').update(`${BUNDLER}\n${spec}\n${Object.keys(deps).sort().join(',')}`).digest('hex') + '.js');
       if (existsSync(cache)) return readFileSync(cache, 'utf8');
       const out = await build({ ...BUILD, stdin: { contents: await entry(spec, dir), resolveDir: dir, loader: 'js' }, plugins: [shared(spec, name)] });
       const code = `/* ${spec}, from the shared store */\n${out.outputFiles[0]!.text}`;

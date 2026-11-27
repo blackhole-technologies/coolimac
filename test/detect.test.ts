@@ -95,3 +95,12 @@ test('what cannot run says why: Docker only, a missing program, nothing recognis
 test('a project with its own way to run is run that way even when it also ships a Dockerfile', () => {
   assert.equal(plan({ 'Dockerfile': 'FROM node', 'package.json': pkg({ scripts: { start: 'node .' } }) }).stack, 'node');
 });
+
+test('a small Vite front-end runs in the browser tab; what needs more runs on the Mac; gittube.json wins', () => {
+  const small = plan({ 'package.json': pkg({ scripts: { dev: 'vite' }, devDependencies: { vite: '^6' }, dependencies: { react: '^19' } }), 'index.html': '<div id=root></div>' });
+  assert.deepEqual([small.kind, small.install, small.start, small.tools], ['tab', null, 'node "$COOLIMAC_TAB_SERVER" --store "$COOLIMAC_TAB_STORE"', ['node']]);
+  const styled = plan({ 'package.json': pkg({ scripts: { dev: 'vite' }, devDependencies: { vite: '^6', tailwindcss: '^4' } }), 'index.html': '' });
+  assert.deepEqual([styled.kind, styled.start], ['server', 'npm run dev -- --host $HOST --port $PORT'], 'Tailwind needs its build step');
+  const said = plan({ 'gittube.json': JSON.stringify({ install: 'npm ci', start: 'node serve.js' }), 'package.json': pkg({ scripts: { dev: 'vite' }, devDependencies: { vite: '^6' } }), 'index.html': '' });
+  assert.deepEqual([said.kind, said.install, said.start], ['server', 'npm ci', 'node serve.js']);
+});

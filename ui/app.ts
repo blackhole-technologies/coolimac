@@ -46,7 +46,8 @@ const MAIN: MenuItem[] = [
 ];
 
 /** The screens that only work with the Linux machine (Docker): left out of the menu while it is off. */
-const MACHINE_ONLY = new Set(['/', '/projects', '/servers', '/deployments', '/terminal', '/notifications']);
+// Servers, projects and deployments stay: putting something on a server of your own needs no Linux machine on this Mac.
+const MACHINE_ONLY = new Set(['/']);
 
 function sidebar(all: MenuItem[], back?: { label: string; href: string }): string {
   const items = all === MAIN && me && !me.machine ? all.filter((i) => !MACHINE_ONLY.has(i.href)) : all;
@@ -158,12 +159,34 @@ async function projectsPage(): Promise<void> {
 }
 
 // Try a repo (sealed-engine plan, step E): paste a GitHub address, see it run in the engine machine, remove it when done.
+/** Put it online: the repository becomes an application on a server of the person's own, built and kept up there. */
+async function putOnline(t: { repo: string; branch: string; directory: string; stack: string | null }): Promise<void> {
+  const [servers, projects] = await Promise.all([api('GET', '/servers'), api('GET', '/projects')]);
+  const remote = (servers as any[]).filter((s) => !s.is_localhost);
+  if (!remote.length) return modal('Put it online', '<p style="margin:0">Putting it online needs a server of your own: a Linux machine on the internet that this Mac can reach by SSH. Nothing on this Mac is used to run it. Add one under Servers, then come back.</p>', async () => { go('/servers'); return true; }, 'Go to Servers');
+  let project = (projects as any[])[0];
+  if (!project) project = await api('POST', '/projects', { name: 'Online' });
+  const env = (await api('GET', `/projects/${project.uuid}`)).environments?.[0];
+  modal(`Put ${t.repo} online`, fields([
+    { name: 'name', label: 'Name', value: String(t.repo).split('/')[1] },
+    { name: 'server_uuid', label: 'Server', type: 'select', options: remote.map((s) => [s.uuid, s.name]), value: remote[0].uuid, full: true },
+    { name: 'build_pack', label: 'How it is built there', type: 'select', options: [['railpack', 'Worked out from its files (Railpack)'], ['static', 'Its files as they are (a plain page)'], ['dockerfile', 'Its own Dockerfile']], value: t.stack === 'page' ? 'static' : 'railpack' },
+    { name: 'ports_exposes', label: 'The port it listens on', value: t.stack === 'page' ? '80' : '3000' },
+    { name: 'domains', label: 'Web address', placeholder: 'https://app.example.com', full: true },
+  ]), async (f) => {
+    let uuid = '';
+    const ok = await act(async () => { uuid = (await api('POST', '/applications/public', { ...formData(f), git_repository: `https://github.com/${t.repo}`, git_branch: t.branch, base_directory: t.directory, project_uuid: project.uuid, environment_uuid: env?.uuid })).uuid; }, 'Created. Press Deploy on its page to build and start it on the server.');
+    if (ok) go(`/project/${project.uuid}/environment/${env?.uuid}/application/${uuid}`);
+    return ok;
+  }, 'Create');
+}
+
 async function tryPage(): Promise<void> {
   const trials: any[] = await ui('GET', '/trials');
   const STATE: Record<string, string> = { building: 'Working', running: 'Running', ready: 'Ready: type to it in its terminal', exited: 'Ran and stopped', failed: 'Failed', cannot: 'Cannot run here' };
   const rows = trials.map((t) => `<tr><td><div><a href="https://github.com/${esc(t.repo)}" target="_blank" rel="noreferrer">${esc(t.repo)}</a>${t.directory !== '/' ? ` <span class="dim mono">${esc(t.directory)}</span>` : ''}</div><div class="dim">${esc(t.why ?? '')}${t.licence ? ` Licence: ${esc(t.licence)}.` : ' No licence was found.'}</div></td>
     <td><div>${esc(STATE[t.state] ?? t.state)}</div>${t.note ? `<div class="dim" style="max-width:420px;white-space:normal">${esc(t.note)}</div>` : ''}</td>
-    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.output ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/output" target="_blank" rel="noreferrer">Output</a>` : ''} ${t.terminal ? `<button class="btn small" data-terminal="${esc(t.uuid)}" data-name="${esc(t.repo)}">Terminal</button>` : ''} ${t.kind === 'tab' && t.state !== 'building' ? `<button class="btn small" data-on-mac="${esc(`https://github.com/${t.repo}/tree/${t.branch}${t.directory === '/' ? '' : t.directory}`)}" data-old="${esc(t.uuid)}">Run on the Mac instead</button>` : ''} ${t.files ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/download" download>Keep a copy</a>` : ''} <button class="btn small danger" data-remove="${esc(t.uuid)}">Remove</button></td></tr>`);
+    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.output ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/output" target="_blank" rel="noreferrer">Output</a>` : ''} ${t.terminal ? `<button class="btn small" data-terminal="${esc(t.uuid)}" data-name="${esc(t.repo)}">Terminal</button>` : ''} ${t.kind === 'tab' && t.state !== 'building' ? `<button class="btn small" data-on-mac="${esc(`https://github.com/${t.repo}/tree/${t.branch}${t.directory === '/' ? '' : t.directory}`)}" data-old="${esc(t.uuid)}">Run on the Mac instead</button>` : ''} ${t.files ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/download" download>Keep a copy</a>` : ''} ${t.stack && t.state !== 'building' && t.state !== 'cannot' ? `<button class="btn small" data-online="${esc(t.uuid)}">Put it online</button>` : ''} <button class="btn small danger" data-remove=""${esc(t.uuid)}">Remove</button></td></tr>`);
   shell({ title: 'Try a repo', content:
     card('Try a repo', `<form id="try" class="stack"><p class="dim" style="margin:0">Paste the address of a public GitHub repository. It runs directly on this Mac, sealed by macOS so it cannot reach your files. No Docker and no Linux machine is used. Respecting its licence is up to you.</p><div class="row" style="gap:8px"><input name="url" placeholder="https://github.com/owner/name" style="flex:1" autocomplete="off" required><button class="btn primary">Try it</button></div></form>`)
     + card('Tried repos', table(['Repository', 'State', ''], rows, 'Nothing is being tried.'))
@@ -175,6 +198,14 @@ async function tryPage(): Promise<void> {
   });
   const f = $('#try') as HTMLFormElement;
   f.addEventListener('submit', (e) => { e.preventDefault(); void act(() => ui('POST', '/trials', formData(f))).then(() => render()); });
+  for (const b of app.querySelectorAll<HTMLElement>('[data-online]')) b.addEventListener('click', () => void putOnline(trials.find((x) => x.uuid === b.dataset.online)));
+  // The Mac app hands a repository over with `?online=owner/name`: go straight to putting it online.
+  const asked = new URLSearchParams(location.search);
+  if (asked.get('online')) {
+    const t = { repo: asked.get('online')!, branch: asked.get('branch') ?? 'main', directory: asked.get('dir') ?? '/', stack: asked.get('stack') };
+    history.replaceState(null, '', location.pathname);
+    void putOnline(t);
+  }
   // The same repository again, installed and started on the Mac inside the seal; the browser-tab try is removed.
   for (const b of app.querySelectorAll<HTMLElement>('[data-on-mac]')) b.addEventListener('click', () => void act(async () => { await ui('POST', '/trials', { url: b.dataset.onMac, on_mac: true }); await ui('DELETE', `/trials/${b.dataset.old}`); }).then(() => render()));
   for (const b of app.querySelectorAll<HTMLElement>('[data-remove]')) b.addEventListener('click', () => confirmModal('Remove', 'Stop it and remove its files from this Mac?', 'Remove', async () => { await ui('DELETE', `/trials/${b.dataset.remove}`); void render(); }));
@@ -529,7 +560,8 @@ async function serverPage(uuid: string, section: string): Promise<void> {
   const doors: Array<{ port: number; local: number; state: string; error: string | null }> = s.is_localhost && section === 'general' ? await ui('GET', '/doors').catch(() => []) : [];
   const seal = s.is_localhost && section === 'general' ? await ui('GET', '/seal').catch(() => null) : null;
   if (section === 'general') {
-    content = (s.is_localhost ? `<div class="notice" style="margin-bottom:16px">This is a Docker Engine inside its own sealed machine on this Mac (${esc(s.docker_host ?? 'not found')}). No folder of the Mac is attached to it; its files live inside the machine in <span class="mono">${esc(s.data_root)}</span>. A port an app or the proxy publishes also answers on this Mac at 127.0.0.1, and only there.</div>` : '')
+    content = (s.is_localhost && me && !me.machine ? `<div class="notice" style="margin-bottom:16px">Not in use. This entry stands for a Docker engine on this Mac, which needs a Linux machine, and this app runs without one. To put something online, add a server of your own under Servers: a Linux machine on the internet that this Mac reaches by SSH.</div>` : '')
+      + (s.is_localhost && me?.machine ? `<div class="notice" style="margin-bottom:16px">This is a Docker Engine inside its own sealed machine on this Mac (${esc(s.docker_host ?? 'not found')}). No folder of the Mac is attached to it; its files live inside the machine in <span class="mono">${esc(s.data_root)}</span>. A port an app or the proxy publishes also answers on this Mac at 127.0.0.1, and only there.</div>` : '')
       + (s.is_localhost ? card('Ports on this Mac', table(['Address', 'State'], doors.map((d) => `<tr><td class="mono">127.0.0.1:${d.local}</td><td>${d.state === 'open' ? (d.local === d.port ? 'open' : `open (port ${d.port} in the machine; ${d.port} is taken on this Mac)`) : esc(d.error ?? 'failed')}</td></tr>`), 'No app or proxy publishes a port yet.')) : '')
       + (seal ? card('Network seal', (seal.sealed
         ? `<p style="margin:0 0 10px">The machine has no route to the internet or your local network. Its one way out is a relay on this Mac that passes HTTPS and HTTP to public internet addresses only${seal.relay ? '' : ' (the relay is not running yet)'}. Passed: ${Number(seal.passed)}. Refused: ${Number(seal.refused)}.</p>`

@@ -68,6 +68,14 @@ try {
   }
   await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   await page.screenshot({ path: join(shots, 'real-00-list.png'), fullPage: true });
+  // Put it online, with no server added yet: the page should say what is needed, not fail.
+  const online = page.locator('[data-online]').first();
+  if (await online.count()) {
+    await online.click();
+    await page.waitForSelector('.modal');
+    console.log(`   "Put it online" with no server added says: ${((await page.textContent('.modal')) ?? '').replace(/\s+/g, ' ').trim().slice(0, 260)}`);
+    console.log(`   the menu now offers: ${(await page.locator('.sidebar a, nav a').allTextContents()).map((t) => t.trim()).filter(Boolean).join(', ').slice(0, 300)}`);
+  }
 } finally {
   await browser.close();
   server.kill('SIGTERM');
