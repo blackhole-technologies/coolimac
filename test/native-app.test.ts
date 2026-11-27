@@ -198,3 +198,27 @@ test('native app: its proxy refuses this Mac and private addresses and passes th
     assert.equal(via('https://example.com/'), '200');
   } finally { proxy.kill('SIGKILL'); }
 });
+
+test('native app: every language "Write code" offers runs its starter inside the seal and prints its line', { skip: !built && 'the native app is not built' }, () => {
+  const out = swift(['--languages']);
+  const lines = out.trim().split('\n');
+  assert.ok(lines.length >= 3, out);
+  assert.deepEqual(lines.filter((l) => !l.startsWith('PASS ')), [], out);
+});
+
+test('native app: the files editor lists only the project\'s own text files and refuses to write outside the project', { skip: !built && 'the native app is not built' }, async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, existsSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const base = mkdtempSync(join(tmpdir(), 'coolimac-files-'));
+  const project = join(base, 'project');
+  mkdirSync(join(project, 'src'), { recursive: true }); mkdirSync(join(project, 'node_modules', 'x'), { recursive: true });
+  writeFileSync(join(project, 'src', 'index.html'), '<title>a</title>'); writeFileSync(join(project, 'node_modules', 'x', 'index.js'), ''); writeFileSync(join(project, 'logo.png'), 'x');
+  mkdirSync(join(base, 'outside')); symlinkSync(join(base, 'outside'), join(project, 'way-out'));
+  assert.deepEqual(swift(['--files', project]).trim().split('\n'), ['src/index.html']);
+  assert.match(swift(['--files', project, 'src/index.html', '<title>b</title>']), /written/);
+  assert.equal(readFileSync(join(project, 'src', 'index.html'), 'utf8'), '<title>b</title>');
+  assert.match(swift(['--files', project, '../outside/evil.txt', 'x']), /refused/);
+  assert.match(swift(['--files', project, 'way-out/evil.txt', 'x']), /refused/);
+  assert.equal(existsSync(join(base, 'outside', 'evil.txt')), false);
+});

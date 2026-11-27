@@ -34,3 +34,22 @@ test('code that is run cannot list the home folder, and a run that takes too lon
     assert.match(slow.stopped ?? '', /It was stopped: it ran longer/);
   } finally { delete process.env.COOLIMAC_RUN_SECONDS; }
 });
+
+test('the files editor lists only the project\'s own text files and refuses to read or write outside the project', async () => {
+  const { mkdirSync, writeFileSync, symlinkSync, existsSync, readFileSync } = await import('node:fs');
+  const { trialFiles, readTrialFile, writeTrialFile } = await import('../src/tryrepo.ts');
+  const team = ctx().store.all('teams')[0]!;
+  const trial = ctx().store.insert('trials', { team_id: team.id, repo: 'someone/thing', branch: 'main', directory: '/', licence: null, description: null, application_id: null, pack: null, why: null, state: 'running', note: null, urls: [], stack: 'node', kind: 'tab', tools: ['node'], hint: null });
+  const dir = join(ctx().dataDir, 'native', trial.uuid);
+  mkdirSync(join(dir, 'src', 'src'), { recursive: true }); mkdirSync(join(dir, 'src', 'node_modules', 'x'), { recursive: true }); mkdirSync(join(dir, 'outside'));
+  writeFileSync(join(dir, 'src', 'src', 'index.html'), '<title>a</title>'); writeFileSync(join(dir, 'src', 'node_modules', 'x', 'index.js'), ''); writeFileSync(join(dir, 'src', 'logo.png'), 'x');
+  symlinkSync(join(dir, 'outside'), join(dir, 'src', 'way-out'));
+  assert.deepEqual(trialFiles(team.id, trial.uuid), ['src/index.html']);
+  assert.equal(readTrialFile(team.id, trial.uuid, 'src/index.html').content, '<title>a</title>');
+  writeTrialFile(team.id, trial.uuid, 'src/index.html', '<title>b</title>');
+  assert.equal(readFileSync(join(dir, 'src', 'src', 'index.html'), 'utf8'), '<title>b</title>');
+  for (const bad of ['../outside/evil.txt', 'way-out/evil.txt', '/etc/hosts', 'src/../../outside/evil.txt']) assert.throws(() => writeTrialFile(team.id, trial.uuid, bad, 'x'), /not a file of this repository/, bad);
+  assert.throws(() => readTrialFile(team.id, trial.uuid, '../seal.sb'), /not a file of this repository/);
+  assert.equal(existsSync(join(dir, 'outside', 'evil.txt')), false);
+  assert.throws(() => trialFiles(team.id + 99, trial.uuid), /Not found/);
+});

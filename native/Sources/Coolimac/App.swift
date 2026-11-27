@@ -28,6 +28,27 @@ enum Main {
             print(Engine.sealProfile(trial: URL(fileURLWithPath: dir).realPath, proxyPort: port, readable: Engine.toolFolders(tools)), terminator: "")
             exit(0)
         }
+        // Runs every language's starter through "Write code"'s engine, inside the seal, and prints what each said.
+        if args.contains("--languages") {
+            var failed = 0
+            for l in Languages.available {
+                let r = Languages.check(l)
+                let ok = r.status == 0 && r.output.contains("Hello from \(l.name)")
+                if !ok { failed += 1 }
+                print("\(ok ? "PASS" : "FAIL") \(l.id): \(r.output.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").last.map(String.init) ?? "(nothing)") (exit \(r.status))"); fflush(stdout)
+            }
+            Egress.stop()
+            exit(failed == 0 ? 0 : 1)
+        }
+        // Lists a folder's files as the Files window would, and (with a second path and text) changes one of them
+        // through the same code, so the rules can be checked without the window.
+        if let folder = value("--files") {
+            let project = URL(fileURLWithPath: folder)
+            if let path = value("--files", 2), let text = value("--files", 3) {
+                do { try ProjectFiles.write(project, path, text); print("written") } catch { print("refused: \(error.localizedDescription)") }
+            } else { print(ProjectFiles.list(project).joined(separator: "\n")) }
+            exit(0)
+        }
         // Keeps the proxy running and prints its port, so its refusals can be checked from outside.
         if args.contains("--proxy-only") {
             guard let port = try? Egress.start() else { exit(1) }
@@ -209,6 +230,7 @@ struct Detail: View {
                             .fixedSize().accessibilityLabel("Videos").accessibilityIdentifier("videos")
                         }
                         if trial.inTab && trial.state != .working { Button("Run on the Mac instead") { store.runOnMac(trial.id) }.accessibilityLabel("Run on the Mac instead").accessibilityIdentifier("run-on-mac") }
+                        if trial.hasFiles && trial.state != .working { Button("Files…") { FilesWindow.open(store, trial) }.accessibilityLabel("Files").accessibilityIdentifier("files") }
                         if trial.hasFiles && trial.state != .working { Button("Put it online…") { store.putOnline(trial.id) }.accessibilityLabel("Put it online").accessibilityIdentifier("put-online") }
                         if trial.hasFiles && trial.state != .working { Button("Keep a copy…") { keep(trial) }.accessibilityLabel("Keep a copy").accessibilityIdentifier("keep-a-copy") }
                         Button("Remove", role: .destructive) { store.remove(trial.id) }.accessibilityLabel("Remove").accessibilityIdentifier("remove")

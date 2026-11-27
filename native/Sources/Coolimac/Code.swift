@@ -46,6 +46,28 @@ enum Languages {
     static let available: [Language] = all.filter(usable)
 }
 
+extension Languages {
+    /// Runs a language's starter once through the app's engine, inside the seal, and gives back what it printed.
+    /// Used by `Coolimac --languages`, which checks every language without the window.
+    static func check(_ l: Language) -> (output: String, status: Int32) {
+        let id = "scratch" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        let trial = Engine.trialsRoot.appendingPathComponent(id, isDirectory: true)
+        let src = trial.appendingPathComponent("src", isDirectory: true)
+        defer { Engine.removeFolder(of: id) }
+        let lock = NSLock()
+        var output = ""
+        do {
+            try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+            try l.sample.write(to: src.appendingPathComponent(l.file), atomically: true, encoding: .utf8)
+            let started = try Engine.runSealed(trial: trial, folder: src, tools: [l.tool], command: l.run) { text in lock.lock(); output += text; lock.unlock() }
+            started.process.waitUntilExit()
+            Thread.sleep(forTimeInterval: 0.3)
+            lock.lock(); defer { lock.unlock() }
+            return (output, started.process.terminationStatus)
+        } catch { return (error.localizedDescription, -1) }
+    }
+}
+
 extension TrialStore {
     /// Runs a piece of code once, inside the seal, in a folder of its own that is removed afterwards.
     func runCode(_ language: Language, _ code: String) {

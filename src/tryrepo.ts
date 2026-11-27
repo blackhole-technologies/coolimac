@@ -7,7 +7,7 @@
 // This file asks GitHub's interface for the default branch and the licence, then downloads the files. Nothing of
 // the repository is run outside the seal.
 import type { Server as HttpServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, sep } from 'node:path';
 import { ctx } from './context.ts';
@@ -248,6 +248,48 @@ async function limited(dir: string, plan: RunPlan, project?: string): Promise<{ 
   await sleep(150);
   const output = readFileSync(log).subarray(before).toString('utf8').replace(/^\[starting\]\n/, '');
   return { output: output.slice(-200_000), code: code ?? null, stopped };
+}
+
+// ---------- a tried repository's files, to read and change (compiler's editor, kept plain)
+
+const NOT_SOURCE = new Set(['node_modules', '.venv', 'venv', '.git', 'target', 'dist', 'build', '.next', '__pycache__', '.cache', 'vendor']);
+/** The text files of a trial's project, as paths inside it. What tools put there (packages, builds) is left out. */
+export function trialFiles(teamId: number, uuid: string): string[] {
+  const project = projectOf(owned(teamId, uuid));
+  const found: string[] = [];
+  const walk = (dir: string, depth: number): void => {
+    let entries: import('node:fs').Dirent[];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (found.length >= 1500) return;
+      const p = join(dir, e.name);
+      if (e.isDirectory()) { if (depth < 8 && !NOT_SOURCE.has(e.name) && e.name !== '.coolimac-app') walk(p, depth + 1); }
+      else if (e.isFile() && statSync(p).size <= 1_000_000 && !/\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|mp[34]|wav|ogg|webm|zip|gz|pdf|glb|hdr|bin|wasm|lockb)$/i.test(e.name) && e.name !== '.coolimac-app') found.push(p.slice(project.length + 1));
+    }
+  };
+  walk(project, 0);
+  return found;
+}
+/** A file of a trial's project by its path inside it, checked to be inside it and not a link out of it. */
+function trialFile(teamId: number, uuid: string, path: string, mustExist: boolean): string {
+  const project = projectOf(owned(teamId, uuid));
+  if (!path || path.startsWith('/') || path.split('/').some((part) => part === '..' || part === '')) throw new HttpError(422, 'That is not a file of this repository.');
+  const file = join(project, path);
+  const parent = realpathSync(join(file, '..'));
+  if (parent !== project && !parent.startsWith(project + sep)) throw new HttpError(422, 'That is not a file of this repository.');
+  if (existsSync(file)) { const real = realpathSync(file); if (real !== join(parent, path.split('/').pop()!) || !statSync(real).isFile()) throw new HttpError(422, 'That is not a file of this repository.'); }
+  else if (mustExist) throw new HttpError(404, 'There is no such file.');
+  return file;
+}
+export function readTrialFile(teamId: number, uuid: string, path: string): { path: string; content: string } {
+  const data = readFileSync(trialFile(teamId, uuid, path, true));
+  if (data.length > 1_000_000 || data.subarray(0, 8000).includes(0)) throw new HttpError(422, 'That file is not text, or is too large to change here.');
+  return { path, content: data.toString('utf8') };
+}
+export function writeTrialFile(teamId: number, uuid: string, path: string, content: string): { path: string; bytes: number } {
+  if (content.length > 1_000_000) throw new HttpError(422, 'That is too large to save here.');
+  writeFileSync(trialFile(teamId, uuid, path, false), content);
+  return { path, bytes: Buffer.byteLength(content) };
 }
 
 // ---------- write code and run it (compiler's editor-and-run, in the languages this Mac has, inside the seal)

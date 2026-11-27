@@ -15,6 +15,7 @@
 | J7 | From GitTube: the catalog. Every repository tried is remembered with what it turned out to be and how its last try ended; "Try again" from it | done, both apps | 2026-11-28 |
 | J8 | From GitTube: videos. The YouTube videos a repository's own README points to, plus the ones YouTube's own search finds that GitTube's rule says are about the repository (`aboutRepo`, ported without the AI judge); each checked with YouTube's oEmbed address (no key) | done, both apps | 2026-11-28 |
 | J11 | From GitTube: a player. A video plays inside the app (YouTube's own player) | done, both apps | 2026-11-28 |
+| J13 | From compiler's editor, kept plain: the files of a tried repository can be read, changed and saved in the app (many files, one at a time, in a text box) | done, both apps | 2026-11-28 |
 | J12 | From compiler: write code and run it, in the languages this Mac has (13 here), once, inside the seal, with the limits | done, both apps | 2026-11-28 |
 | J9 | From compiler's sleeping pens, without Docker: a running program nobody has a connection to for 20 minutes is stopped; its files are kept; Wake starts it again | done, both apps | 2026-11-28 |
 | J10 | From compiler's single runs, without Docker: one command run once inside the seal, with a time limit (10 minutes) and the memory limit | done, both apps | 2026-11-28 |
@@ -67,6 +68,11 @@ Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in b
 | Videos found by search | stefanprodan/podinfo: one found and listed; pressed, and YouTube's player loaded it in the page (picture looked at: `real-video-player.png`) | satnaing/shadcn-admin: two found; the first chosen from the Videos menu played in the app's player window (picture looked at: `real-native-video-player.png`) |
 | Write code and run it | 13 languages offered; Python, Swift and C++ starters run from the page; `test/code.test.ts` runs every language's starter inside the seal, checks code cannot list the home folder, and checks the time limit | the JavaScript starter run; a typed program printed 42 and was refused the home folder (EPERM). Other languages were not run in the Mac app |
 
+| Every language | `test/code.test.ts`: all 13 starters | `Coolimac --languages`: all 13 starters pass through the app's own engine, and a test runs that |
+| Files editor | N3rson/Solar-System-3D: Files listed 9 text files, none from node_modules; the page's title was changed and saved, and its running page then served "Changed in Coolimac" | the same repository: title changed in the Files window and saved; its running page then served "Changed in the Mac app" |
+
+Both files editors have a test that they list only the project's own text files and refuse to read or write outside the project, by path or through a link.
+
 Sleeping is judged by whether anything holds a connection to the program's port, looked at every 5 seconds; a visit shorter than that between looks can be missed. With the real 20-minute setting it was not waited out.
 
 ## Not done, and unchecked
@@ -74,7 +80,7 @@ Sleeping is judged by whether anything holds a connection to the program's port,
 - **No deployment to a real server.** There is no server to deploy to from this session. "Put it online" was checked as far as: the page says what is needed when no server exists (WebKit), and with a server the application is created from the repository's address (`test/api.test.ts`). Building and starting it on a server was not run.
 - The Mac app's "Put it online…" was pressed once: Safari opened the web app at the hand-over address. The web app was at the owner's sign-in screen, so the form after signing in was not seen.
 - Five repositories is a small sample. Vue and Svelte projects in the tab are untested on real repositories. `import.meta.glob`, Tailwind and Vite plugins are not supported in the tab; such projects go to the Mac lane or report a problem.
-- Compiler's containers themselves are left out, because Docker on a Mac needs a Linux machine. What they are for is done with the seal instead (J9, J10). Of its 110 languages, the ones this Mac has tools for are offered (J12); the rest would need its Docker images. Its full editor (Monaco, many files) and its pens' databases are not in either app: "Write code" is one file in a plain text box.
+- Compiler's containers themselves are left out, because Docker on a Mac needs a Linux machine. What they are for is done with the seal instead (J9, J10). Of its 110 languages, the ones this Mac has tools for are offered (J12); the rest would need its Docker images. Its Monaco editor (colouring, completion) and its pens' databases are not in either app: the files editor and "Write code" are plain text boxes.
 - GitTube's AI judge of videos, its channel feeds, its daily picks, its Shorts and its notes on videos are not in either app. The search asks YouTube's results page directly, as GitTube's plain read does; if YouTube changes that page, no videos are found and nothing else breaks (not tested).
 - **A tried page acting on the web app with the owner's sign-in.** Examined on 28 November against the running app: every changing request under `/ui/` is refused without a special header (a request without it got 403 "Missing UI header."), and a page on another port asking leave to send that header is refused (403, no permission headers), so a browser will not send it. The terminal uses the same requests, not WebSockets (read in `src/web.ts` and `ui/app.ts`). Not examined: every reading (GET) address for side effects, and the sign-in and sign-out addresses.
 - The tab server has no automated test of its own; it was exercised only by the real repositories above.

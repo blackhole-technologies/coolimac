@@ -17,7 +17,7 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
-import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode } from './tryrepo.ts';
+import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile } from './tryrepo.ts';
 import { catalogOf, forget } from './catalog.ts';
 import { engineSealed, machineEnabled } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
@@ -234,6 +234,13 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   if (outMatch && method === 'GET') return send(res, 200, trialOutput(teamId, outMatch[1]!));
   if (path === '/code/languages' && method === 'GET') return send(res, 200, languages());
   if (path === '/code/run' && method === 'POST') { requireRole('admin'); return send(res, 200, await runCode(String(body.language ?? ''), String(body.code ?? ''))); }
+  const filesMatch = /^\/trials\/([\w-]+)\/files$/.exec(path);
+  if (filesMatch && method === 'GET') return send(res, 200, trialFiles(teamId, filesMatch[1]!));
+  const fileMatch = /^\/trials\/([\w-]+)\/file\/(read|write)$/.exec(path);
+  if (fileMatch && method === 'POST') {
+    requireRole('admin');
+    return send(res, 200, fileMatch[2] === 'read' ? readTrialFile(teamId, fileMatch[1]!, String(body.path ?? '')) : writeTrialFile(teamId, fileMatch[1]!, String(body.path ?? ''), String(body.content ?? '')));
+  }
   const onceMatch = /^\/trials\/([\w-]+)\/run$/.exec(path);
   if (onceMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await runOnce(teamId, onceMatch[1]!, String(body.command ?? ''))); }
   const wakeMatch = /^\/trials\/([\w-]+)\/wake$/.exec(path);

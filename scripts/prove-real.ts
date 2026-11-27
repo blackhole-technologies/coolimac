@@ -86,6 +86,26 @@ try {
     await page.locator('.modal button').first().click().catch(() => undefined); await page.keyboard.press('Escape').catch(() => undefined);
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   }
+  // The files editor: change the page's title, save, and reload the running page.
+  if (process.env.PROVE_FILES && (await page.locator('[data-edit-files]').count())) {
+    await page.locator('[data-edit-files]').first().click();
+    await page.waitForSelector('[data-file-list]');
+    const names = await page.locator('[data-file-list] option').allTextContents();
+    const html = names.find((n) => /(^|\/)index\.html$/.test(n));
+    console.log(`   Files lists ${names.length} files (${names.slice(0, 6).join(', ')}…); none from node_modules: ${!names.some((n) => n.includes('node_modules'))}`);
+    if (html) {
+      await page.selectOption('[data-file-list]', html);
+      await page.waitForFunction(() => (document.querySelector('[data-file-text]') as HTMLTextAreaElement).value.length > 0);
+      const before = await page.inputValue('[data-file-text]');
+      await page.fill('[data-file-text]', before.replace(/<title>[^<]*<\/title>/, '<title>Changed in Coolimac</title>'));
+      await page.locator('[data-file-save]').click();
+      await sleep(1500);
+      const href = await page.locator('a', { hasText: 'Open' }).first().getAttribute('href');
+      const served = href ? await (await context.request.get(href)).text() : '';
+      console.log(`   after changing <title> in ${html} and saving (${((await page.textContent('[data-file-note]')) ?? '').trim()}), its running page's title is: ${/<title>([^<]*)<\/title>/.exec(served)?.[1] ?? 'not found'} (it was: ${/<title>([^<]*)<\/title>/.exec(before)?.[1] ?? 'none'})`);
+    }
+    await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+  }
   // Write code and run it, in the page.
   if (process.env.PROVE_CODE) {
     const names = await page.locator('#code select option').allTextContents();
