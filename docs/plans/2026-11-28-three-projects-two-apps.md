@@ -78,7 +78,16 @@ Twelve more, Mac app only, 28 November (states read from its window; each remove
 | CopilotKit/OpenBot | **fails**: bun reported one package failed to install; not looked into |
 | leonvanzyl/smolcoder | still installing after five minutes; not waited out |
 
-Totals for the twenty-four: sixteen run or are ready to type to, three are turned away or stopped with a plain reason, four fail without the app being able to say why in plain words, one was not waited out.
+Tried again after further fixes (Mac app, window and output read):
+
+| Repository | Now |
+|---|---|
+| QuantumNous/new-api | **runs**: its own output shows it serving its page and scripts |
+| fatedier/frp | builds, its web part included; ready to type to. It stops when started bare because it wants a settings file (`frpc.ini`) |
+| leonvanzyl/smolcoder | ready to type to, with a note that its start command only compiles and watches files |
+| CopilotKit/OpenBot | reads Running. Its own output shows connection errors from services it expects; its page was not looked at |
+
+Totals for the twenty-four, as they now stand in the Mac app: twenty run or are ready to type to, three are turned away or stopped with a plain reason (eframe_template, three.ws, vaultwarden), and one fails (Doodle3D-Transform, an old native module).
 
 Faults these found, none of which the session's own example projects had shown:
 
@@ -104,6 +113,9 @@ Faults these found, none of which the session's own example projects had shown:
 19. An old project whose packages no longer agree on versions failed to install; npm is now tried a second time the way it worked before it was strict.
 20. A Go program that embeds web files which have to be built first failed to build (frp, new-api). That build is now run first. Neither of the two repositories runs yet, for other reasons.
 21. The Mac app compared two folders as written, not by their real paths, so it missed that build for folders under /var. Found by the test that holds the two apps to the same decisions.
+22. A package tool that opens hundreds of connections at once (bun) made the Mac's name lookups fail for a moment, and the proxy answered each failure with a refusal ("403"). Both proxies now remember a name for a minute and try a failed lookup twice more. Seen: new-api and OpenBot installed after this.
+23. A web part made from the usual Vue starter failed its type-check before building (frp). Its plain build is now used when the checked one fails.
+24. A start command that only compiles or watches files left the trial on "Working" for thirty minutes (smolcoder). After two and a half minutes with nothing listening it is now left ready to type to.
 
 Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in both apps (N3rson/Solar-System-3D: the tab run was replaced by a sealed run that reads Running); Remove in both apps, with the trial folder count going to 0 (stefanprodan/podinfo in both; N3rson/Solar-System-3D in the web app).
 
