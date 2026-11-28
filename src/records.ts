@@ -27,6 +27,8 @@ export interface RunVersion {
   /** What was changed to make it run. */
   start_with: string | null;
   database: boolean;
+  /** Which kind: sqlite, postgres or mysql. Absent in records made before the kinds were offered (those are SQLite). */
+  database_kind?: 'sqlite' | 'postgres' | 'mysql' | null;
   edits: Array<{ path: string; content: string }>;
   note: string | null;
   /** What its page answered when it ran: the status and the page's title. */
@@ -78,7 +80,7 @@ export function recordOutcome(t: Trial, plan: RunPlan | null, log: string, page:
   });
 }
 export const recordStartWith = (t: Trial, command: string): void => change(t, (v) => { v.start_with = command; });
-export const recordDatabase = (t: Trial, on: boolean): void => change(t, (v) => { v.database = on; });
+export const recordDatabase = (t: Trial, kind: 'sqlite' | 'postgres' | 'mysql' | null): void => change(t, (v) => { v.database = kind !== null; v.database_kind = kind; });
 export function recordEdit(t: Trial, path: string, content: string): void {
   change(t, (v) => { v.edits = [...v.edits.filter((e) => e.path !== path), { path, content }]; });
 }

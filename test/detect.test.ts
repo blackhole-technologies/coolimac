@@ -5,6 +5,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { detect, type RunPlan } from '../src/detect.ts';
+// The tests decide the same on every Mac: GitTube's desktop-web is taken as not being there.
+process.env.COOLIMAC_DESKTOP_WEB = '';
+
 
 function repo(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), 'coolify-detect-'));

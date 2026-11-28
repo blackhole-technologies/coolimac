@@ -1,0 +1,49 @@
+// Two decisions of the web app's flow as a program of its own, so the Mac app makes them with the very same code:
+//   {"do":"plan","plan":{…}}      → {"plan":{…}}       npm's install swapped for pnpm's where pnpm is on this Mac (guard.ts: withPnpm)
+//   {"do":"prefetch","plan":{…},"project":"…"} → {"prefetch":{"fetch":"…","finish":"…"|null} | null}   (guard.ts: prefetch)
+//   {"do":"repair", …}            → {"cause":…, "curable":…, "change":{…} | "refused":"…" | "giveUp":"…"}
+//                                                       the cause of a failed run named, and where another way could cure it,
+//                                                       one changed way asked of the AI and checked (repair.ts)
+// The request arrives as JSON on standard input and the answer leaves as JSON on standard output.
+import { join } from 'node:path';
+import { prefetch, withPnpm } from './guard.ts';
+import { installed } from './native.ts';
+import { asker, claudePath } from './reader/ai.ts';
+import { nameCause, propose, type Way } from './repair.ts';
+import { judge, seenLine, type Asked } from './reader/watch.ts';
+import type { RunPlan } from './detect.ts';
+
+const TOOLS = ['node', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'deno', 'python3', 'uv', 'go', 'cargo', 'make'];
+interface RepairRequest { do: 'repair'; data: string; repo: string; plan: RunPlan; log: string; ended: string; tried: Array<Way & { ended: string }>; project: string; ai: boolean }
+type Request = { do: 'seen'; asked: Asked[]; read: string[] } | { do: 'plan'; plan: RunPlan } | { do: 'prefetch'; plan: RunPlan; project: string } | RepairRequest;
+
+async function answer(req: Request): Promise<unknown> {
+  if (req.do === 'plan') return { plan: withPnpm(req.plan) };
+  // How to fetch its packages with their install scripts held back, and what then runs those scripts; null where that is not known to work.
+  // Where a program has connected (the Mac app's own record), judged against what its reading expected.
+  if (req.do === 'seen') { const s = judge(req.asked ?? [], req.read ?? []); return { ...s, line: seenLine(s) }; }
+  if (req.do === 'prefetch') return { prefetch: prefetch(req.plan, req.project) };
+  const cause = nameCause(req.log, /thirty minutes/.test(req.ended));
+  const out = { cause: cause.plain, curable: cause.curable, id: cause.id };
+  if (!cause.curable) return out;
+  // Under the test runner the real Claude is never asked; a stand-in can be named with COOLIMAC_CLAUDE.
+  const ai = req.ai && claudePath() !== null && !((process.env.NODE_TEST_CONTEXT || process.env.COOLIMAC_GITHUB_API) && !process.env.COOLIMAC_CLAUDE);
+  if (!ai) return { ...out, refused: 'working out another way to run it needs the AI, which is off' };
+  const now: Way = { install: req.plan.install ?? null, start: req.plan.start ?? null, kind: req.plan.kind };
+  const next = await propose({ repo: req.repo, stack: req.plan.stack, why: req.plan.why, now, cause, log: req.log, tools: TOOLS.filter(installed), tried: req.tried ?? [], project: req.project }, asker(join(req.data, 'reader', 'asking')));
+  if ('refused' in next) return { ...out, refused: next.refused };
+  if (next.proposal.giveUp) return { ...out, giveUp: next.proposal.reason };
+  const way = `${next.proposal.install ?? now.install ?? ''} ${next.proposal.start ?? now.start ?? ''}`;
+  const tools = [...new Set([...req.plan.tools, ...TOOLS.filter((t) => new RegExp(`(^|[\\s&|;])${t}(\\s|$)`).test(way) && installed(t))])];
+  return { ...out, change: { reason: next.proposal.reason, ...(next.proposal.install ? { install: next.proposal.install } : {}), ...(next.proposal.start ? { start: next.proposal.start } : {}), ...(next.proposal.kind ? { kind: next.proposal.kind } : {}), tools } };
+}
+
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk: string) => { input += chunk; });
+process.stdin.on('end', () => {
+  void (async () => {
+    try { const out = JSON.stringify(await answer(JSON.parse(input) as Request)); process.stdout.write(out, () => process.exit(0)); }
+    catch (e) { process.stderr.write(e instanceof Error ? e.message : String(e)); process.exit(1); }
+  })();
+});

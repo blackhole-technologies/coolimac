@@ -8,18 +8,21 @@ import { join } from 'node:path';
 import { freshInstance } from './helpers.ts';
 import { ctx } from '../src/context.ts';
 import { languages, runCode, stopAllTrials } from '../src/tryrepo.ts';
+// The tests decide the same on every Mac: GitTube's desktop-web is taken as not being there.
+process.env.COOLIMAC_DESKTOP_WEB = '';
+
 
 before(() => { freshInstance(); });
 after(() => { stopAllTrials(); });
 
-test('each language on this Mac runs its starter and prints its line', async () => {
+test('each language runs its starter and prints its line: those on this Mac inside the seal, the others in compiler\'s Docker images when those are here', async () => {
   const langs = languages();
   assert.ok(langs.length >= 3, `only ${langs.map((l) => l.id).join(', ')}`);
   const results: string[] = [];
   for (const l of langs) {
     const r = await runCode(l.id, l.sample);
     results.push(`${l.id}: ${r.output.trim().split('\n').pop()} (exit ${r.code})`);
-    assert.match(r.output, new RegExp(`Hello from ${l.name.replace(/[+]/g, '\\+')}`), `${l.id} printed: ${r.output.slice(-400)}`);
+    assert.match(r.output, new RegExp(`Hello from ${l.name.replace(' (in Docker)', '').replace(/[+#]/g, '\\$&')}`), `${l.id} printed: ${r.output.slice(-400)}`);
   }
   console.log(results.join('\n'));
   assert.deepEqual(readdirSync(join(ctx().dataDir, 'native')).filter((n) => n.startsWith('scratch')), [], 'each run\'s folder is removed');
@@ -143,13 +146,13 @@ test('a repository can be given a SQLite database of its own: seeded once, told 
   mkdirSync(join(dir, 'src', 'db'), { recursive: true });
   writeFileSync(join(dir, 'src', 'db', 'seed.sql'), "create table greetings(word text); insert into greetings values ('from the seed');");
   assert.equal((await runOnce(team.id, trial.uuid, 'echo "url=[$DATABASE_URL]"')).output.trim(), 'url=[]', 'no database is told of before one is given');
-  assert.deepEqual(await setDatabase(team.id, trial.uuid, true), { database: true, seeded: true });
+  assert.deepEqual(await setDatabase(team.id, trial.uuid, true), { database: 'sqlite', seeded: true });
   assert.equal(hasDatabase(trial.uuid), true);
   assert.equal((await runOnce(team.id, trial.uuid, 'sqlite3 "$SQLITE_PATH" "select word from greetings"')).output.trim(), 'from the seed');
   const told = (await runOnce(team.id, trial.uuid, 'python3 -c "import os, sqlite3; p = os.environ[\'DATABASE_URL\']; c = sqlite3.connect(os.environ[\'SQLITE_PATH\']); c.execute(\'insert into greetings values (?)\', (\'from its program\',)); c.commit(); print(p.startswith(\'file:\'), c.execute(\'select count(*) from greetings\').fetchone()[0])"')).output.trim();
   assert.equal(told, 'True 2');
   assert.equal(existsSync(join(dir, 'data', 'app.db')), true, 'the file is in the trial\'s own folder');
-  assert.deepEqual(await setDatabase(team.id, trial.uuid, false), { database: false, seeded: false });
+  assert.deepEqual(await setDatabase(team.id, trial.uuid, false), { database: null, seeded: false });
   assert.equal(existsSync(join(dir, 'data')), false);
   assert.equal((await runOnce(team.id, trial.uuid, 'echo "url=[$DATABASE_URL]"')).output.trim(), 'url=[]');
 });
@@ -210,4 +213,52 @@ test('online on this Mac: what is online is started again when Coolimac starts; 
   assert.equal(state, 'running', ctx().store.get('trials', kept.id)!.note ?? '');
   assert.equal((await fetch(ctx().store.get('trials', kept.id)!.urls[0]!)).status, 200);
   assert.equal(ctx().store.get('trials', tried.id)!.state, 'asleep');
+});
+
+const dockerUp = (await import('node:child_process')).spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { timeout: 15000 }).status === 0;
+test('a repository can be given a Postgres database of its own in Docker: seeded, reachable from inside the seal on its one port, asked through its own client, and removed with its container', { skip: !dockerUp && 'Docker is not running' }, async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { spawnSync } = await import('node:child_process');
+  const { setDatabase, runOnce, queryServed, databaseOf } = await import('../src/tryrepo.ts');
+  const team = ctx().store.all('teams')[0]!;
+  const trial = ctx().store.insert('trials', { team_id: team.id, repo: 'someone/with-postgres', branch: 'main', directory: '/', licence: null, description: null, application_id: null, pack: null, why: null, state: 'ready', note: null, urls: [], stack: 'python', kind: 'tool', tools: ['python3'], hint: null });
+  const dir = join(ctx().dataDir, 'native', trial.uuid);
+  mkdirSync(join(dir, 'src', 'db'), { recursive: true });
+  writeFileSync(join(dir, 'src', 'db', 'seed.sql'), "create table greetings(word text); insert into greetings values ('from the seed');");
+  const container = `coolimac-db-${trial.uuid.slice(0, 16)}`;
+  try {
+    assert.deepEqual(await setDatabase(team.id, trial.uuid, 'postgres'), { database: 'postgres', seeded: true });
+    assert.equal(databaseOf(trial.uuid), 'postgres');
+    assert.match(queryServed(team.id, trial.uuid, 'select word from greetings;').output, /from the seed/);
+    // From inside the seal: the program is told where the database is, can open a connection to it, and still cannot reach another port on this Mac.
+    const told = (await runOnce(team.id, trial.uuid, `python3 -c "import os, socket; u = os.environ['DATABASE_URL']; s = socket.create_connection(('127.0.0.1', int(os.environ['PGPORT'])), 5); print(u.startswith('postgres://pen:'), 'reached')
+try:
+    socket.create_connection(('127.0.0.1', 22), 3); print('other port reached')
+except Exception as e:
+    print('other port refused')"`)).output.trim();
+    assert.equal(told, 'True reached\nother port refused');
+    assert.deepEqual(await setDatabase(team.id, trial.uuid, 'none'), { database: null, seeded: false });
+    assert.equal(spawnSync('docker', ['ps', '-aq', '--filter', `name=${container}`], { encoding: 'utf8' }).stdout.trim(), '', 'its container is gone');
+  } finally { spawnSync('docker', ['rm', '-f', '-v', container]); }
+});
+
+test('a repository can be given a MySQL database of its own in Docker: seeded, reachable from inside the seal, asked through its own client, and removed with its container', { skip: !dockerUp && 'Docker is not running' }, async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { spawnSync } = await import('node:child_process');
+  const { setDatabase, runOnce, queryServed, databaseOf } = await import('../src/tryrepo.ts');
+  const team = ctx().store.all('teams')[0]!;
+  const trial = ctx().store.insert('trials', { team_id: team.id, repo: 'someone/with-mysql', branch: 'main', directory: '/', licence: null, description: null, application_id: null, pack: null, why: null, state: 'ready', note: null, urls: [], stack: 'python', kind: 'tool', tools: ['python3'], hint: null });
+  const dir = join(ctx().dataDir, 'native', trial.uuid);
+  mkdirSync(join(dir, 'src', 'db'), { recursive: true });
+  writeFileSync(join(dir, 'src', 'db', 'seed.sql'), "create table greetings(word text); insert into greetings values ('from the seed');");
+  const container = `coolimac-db-${trial.uuid.slice(0, 16)}`;
+  try {
+    assert.deepEqual(await setDatabase(team.id, trial.uuid, 'mysql'), { database: 'mysql', seeded: true });
+    assert.equal(databaseOf(trial.uuid), 'mysql');
+    assert.match(queryServed(team.id, trial.uuid, 'select word from greetings;').output, /from the seed/);
+    const told = (await runOnce(team.id, trial.uuid, `python3 -c "import os, socket; u = os.environ['DATABASE_URL']; s = socket.create_connection(('127.0.0.1', int(os.environ['MYSQL_PORT'])), 5); print(u.startswith('mysql://pen:'), 'reached')"`)).output.trim();
+    assert.equal(told, 'True reached');
+    assert.deepEqual(await setDatabase(team.id, trial.uuid, 'none'), { database: null, seeded: false });
+    assert.equal(spawnSync('docker', ['ps', '-aq', '--filter', `name=${container}`], { encoding: 'utf8' }).stdout.trim(), '', 'its container is gone');
+  } finally { spawnSync('docker', ['rm', '-f', '-v', container]); }
 });

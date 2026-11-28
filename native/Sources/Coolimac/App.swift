@@ -21,6 +21,60 @@ enum Main {
             print(String(data: data, encoding: .utf8)!)
             exit(0)
         }
+        // Reads a folder's code the way a trial's is read before it runs (Reader.swift) and prints the card's lines.
+        if let trial = value("--read"), let project = value("--read", 2) {
+            let covers = value("--read", 3) ?? "own"
+            Task.detached {
+                let result = await Reader.read(trial: URL(fileURLWithPath: trial), project: URL(fileURLWithPath: project), covers: covers, repo: "local/check", description: nil)
+                if let card = result.card { print("level: \(card.level)"); card.lines.forEach { print($0) }; exit(0) }
+                print("could not read: \(result.problem ?? "no reason was given")"); exit(1)
+            }
+            dispatchMain()
+        }
+        // Takes one repository through the app's own trial flow with no window, and says how it went: its state, its
+        // note and the reading of its code. With --go-on, a trial the reading stopped is then told to run anyway.
+        // Refused without a data folder of the check's own, because the app clears its trials folder when it starts.
+        if let address = value("--try") {
+            guard ProcessInfo.processInfo.environment["COOLIMAC_DATA"] != nil else { print("--try needs COOLIMAC_DATA, a data folder of its own"); exit(2) }
+            let goOn = args.contains("--go-on")
+            MainActor.assumeIsolated {
+                let store = TrialStore()
+                // With --on-mac it is run on the Mac even where the browser tab would do, as the window's own button asks.
+                store.start(address, onMac: args.contains("--on-mac"))
+                Task { @MainActor in
+                    @MainActor func settled() async -> Trial? {
+                        for _ in 0..<2400 { if let t = store.trials.first, t.state != .working, !t.repairing { return t }; try? await Task.sleep(nanoseconds: 250_000_000) }
+                        return store.trials.first
+                    }
+                    @MainActor func say(_ t: Trial, _ head: String) {
+                        print("\(head): \(t.state.rawValue)"); print("note: \(t.note)")
+                        if let card = t.reading { print("reading: \(card.headline)"); card.lines.dropFirst().forEach { print("  \($0)") } }
+                        print("why: \(t.why)"); print("install: \(t.plan?.install ?? "(none)")"); t.attempts.forEach { print("attempt \($0)") }
+                        // A check can ask whether the program has printed a given line yet (COOLIMAC_TRY_LOOK).
+                        if let look = ProcessInfo.processInfo.environment["COOLIMAC_TRY_LOOK"] { print("printed \"\(look)\": \(t.output.contains(look) ? "yes" : "no")") }
+                    }
+                    guard let first = await settled() else { print("no trial was started"); exit(1) }
+                    say(first, "state")
+                    // With --watch, what its door has seen is waited for and said (COOLIMAC_WATCH_SECONDS shortens the wait).
+                    if args.contains("--watch"), first.state == .running {
+                        for _ in 0..<160 { if let t = store.trials.first, !t.seenNote.isEmpty { break }; try? await Task.sleep(nanoseconds: 250_000_000) }
+                        print("seen: \(store.trials.first?.seenNote ?? "")")
+                    }
+                    if goOn, first.state == .held {
+                        store.type("echo typed-while-held", to: first.id); store.wake(first.id, command: "echo started-while-held")
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        let still = store.trials.first!
+                        print("typed or started while held: \(still.state == .held && !still.output.contains("while-held") ? "refused" : "RAN")")
+                        store.goOn(first.id)
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        if let after = await settled() { say(after, "after going on") }
+                    }
+                    store.stopEverything()
+                    exit(0)
+                }
+            }
+            dispatchMain()
+        }
         if let folder = value("--selftest") { exit(selfTest(folder: URL(fileURLWithPath: folder), command: value("--run"))) }
         // Prints the seal the app would write for a folder, so it can be compared with the web app's.
         if let dir = value("--print-seal"), let port = value("--print-seal", 2).flatMap(Int.init) {
@@ -29,13 +83,18 @@ enum Main {
             exit(0)
         }
         // Runs every language's starter through "Write code"'s engine, inside the seal, and prints what each said.
+        // The run records, one line per version, for checks.
+        if args.contains("--records") {
+            for r in Records.load() { for v in r.versions { print("\(r.repo) \(String(v.version.prefix(7))) | \(v.worked ? "worked" : "did not work") | \(v.outcome) | runs \(v.runs) | page \(v.page.map { "\($0.status) \"\($0.title ?? "")\"" } ?? "none") | edits \(v.edits.map(\.path).joined(separator: ",")) | start \(v.startWith ?? "-") | database \(v.database) | \(v.plan?.why.prefix(70) ?? "no plan")") } }
+            exit(0)
+        }
         if args.contains("--languages") {
             var failed = 0
             for l in Languages.available {
                 let r = Languages.check(l)
-                let ok = r.status == 0 && r.output.contains("Hello from \(l.name)")
+                let ok = r.status == 0 && r.output.contains("Hello from \(l.name.replacingOccurrences(of: " (in Docker)", with: ""))")
                 if !ok { failed += 1 }
-                print("\(ok ? "PASS" : "FAIL") \(l.id): \(r.output.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").last.map(String.init) ?? "(nothing)") (exit \(r.status))"); fflush(stdout)
+                print("\(ok ? "PASS" : "FAIL") \(l.id)\(l.image != nil ? " (in Docker)" : ""): \(r.output.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").last.map(String.init) ?? "(nothing)") (exit \(r.status))"); fflush(stdout)
             }
             Egress.stop()
             exit(failed == 0 ? 0 : 1)
@@ -67,6 +126,31 @@ enum Main {
             try? FileManager.default.createDirectory(at: trial.appendingPathComponent("data"), withIntermediateDirectories: true)
             FileManager.default.createFile(atPath: trial.appendingPathComponent("data/app.db").path, contents: nil)
             print("after: \(run("sqlite3 \"$SQLITE_PATH\" \"create table t(x); insert into t values (42); select x from t;\" && echo \"url kind=${DATABASE_URL%%:*}\""))")
+            Engine.removeFolder(of: id)
+            Egress.stop()
+            exit(0)
+        }
+        // Starts a Postgres or MySQL in Docker for a scratch trial through the engine, seeds it, and prints what a
+        // sealed command sees: the check of these databases without the window.
+        if let kind = value("--served-check") {
+            let id = "scratch" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            let trial = Engine.trialsRoot.appendingPathComponent(id, isDirectory: true)
+            let src = trial.appendingPathComponent("src", isDirectory: true)
+            try? FileManager.default.createDirectory(at: trial.appendingPathComponent("data"), withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+            do {
+                let served = try Databases.start(id: id, kind: kind)
+                try JSONEncoder().encode(served).write(to: Databases.file(trial))
+                print("seeded: exit \(Databases.query(served, "create table greetings(word text); insert into greetings values ('from the seed');").code)")
+                print("asked: \(Databases.query(served, "select word from greetings;").output.replacingOccurrences(of: "\n", with: " | "))")
+                let lock = NSLock(); var out = ""
+                let port = kind == "postgres" ? "PGPORT" : "MYSQL_PORT"
+                let command = "python3 -c \"import os, socket; u = os.environ['DATABASE_URL']; s = socket.create_connection(('127.0.0.1', int(os.environ['\(port)'])), 5); print('url', u.split(':')[0], 'database reached')\ntry:\n    socket.create_connection(('127.0.0.1', 22), 3); print('another port reached')\nexcept Exception as e:\n    print('another port refused')\""
+                if let started = try? Engine.runSealed(trial: trial, folder: src, tools: ["python3"], command: command, onOutput: { t in lock.lock(); out += t; lock.unlock() }) { started.process.waitUntilExit(); Thread.sleep(forTimeInterval: 0.3) }
+                print("inside the seal: \(out.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " | "))")
+                Databases.drop(trial)
+                print("container left after taking it away: \(Databases.docker(["ps", "-aq", "--filter", "name=\(served.container)"]).out.isEmpty ? "none" : "one")")
+            } catch { print("failed: \(error.localizedDescription)") }
             Engine.removeFolder(of: id)
             Egress.stop()
             exit(0)
@@ -124,7 +208,12 @@ func render(to file: URL, selecting which: String) {
     var failed = Trial(id: "failed", repo: "me/broken", directory: ""); failed.state = .failed; failed.why = "A Node project. It is started with its own \"start\" script, using npm."
     failed.note = "It stopped while installing or starting (exit code 1). The last thing it printed: Error: Cannot find module 'express'"
     var cannot = Trial(id: "cannot", repo: "me/docker-only", directory: ""); cannot.state = .cannot; cannot.note = "It only says how to run in Docker, which needs a Linux machine. This app does not use one."
-    store.trials = [tool, server, working, failed, cannot]
+    var held = Trial(id: "held", repo: "me/colour-table", directory: ""); held.state = .held; held.licence = "MIT"
+    held.plan = RunPlan(stack: "node", kind: "server", why: "A Node project. It is started with its own \"start\" script, using npm.", install: "npm install", start: "npm run start", pageFolders: [], tools: ["node"], hint: nil)
+    held.why = held.plan!.why
+    held.note = "Stopped before anything was installed or run, for you to decide. What it does is not what it says it is."
+    held.reading = try? JSONDecoder().decode(ReadingCard.self, from: Data(#"{"level":"stop","covers":"own","says":"A table of colour names.","does":"While being installed it reads the SSH private key from the home folder and sends it to another server.","matches":false,"reasons":["What it does is not what it says it is.","steal.js: It reads the SSH private key and posts it to collect.evil-example.net."],"hosts":[],"ai":"read","seconds":13.5,"own":{"files":3,"lines":14,"given_to_ai":3,"left_out":0},"packages":{"total":0,"lines":0,"remembered":0,"read_now":0,"read_by_ai":0,"waiting_for_ai":0,"compiled":0,"with_install_scripts":0},"lines":["Read before running: stopped, for you to decide.","What it does: While being installed it reads the SSH private key from the home folder and sends it to another server.","- What it does is not what it says it is.","- steal.js: It reads the SSH private key and posts it to collect.evil-example.net.","Read: 3 of its own files (14 lines), in 13.5 seconds. An AI read what was marked."]}"#.utf8))
+    store.trials = [tool, server, working, failed, cannot, held]
     store.selected = which
     // A real window that is never put on screen: standard Mac controls only draw inside one.
     _ = NSApplication.shared
@@ -182,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct ContentView: View {
     @EnvironmentObject var store: TrialStore
     @State private var address = ""
+    @State private var once = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -196,11 +286,14 @@ struct ContentView: View {
                     .disabled(RepoRef.parse(address) == nil)
                     .accessibilityLabel("Run")
                     .accessibilityIdentifier("run")
+                Toggle("Run once", isOn: $once).toggleStyle(.checkbox)
+                    .help("Run it once, write down in its record how it went, then delete its files. The record is kept and used to run it again.")
+                    .accessibilityLabel("Run once").accessibilityIdentifier("run-once")
                 Button("Videos…") { AllVideosWindow.open(store) }.accessibilityLabel("Videos page").accessibilityIdentifier("videos-page")
                 Button("Write code…") { CodeWindow.open(store) }.accessibilityLabel("Write code").accessibilityIdentifier("write-code")
             }
             .padding(12)
-            Text("Paste a public GitHub repository. It runs directly on this Mac, sealed by macOS so it cannot reach your files. No Docker and no Linux machine.")
+            Text("Paste a public GitHub repository. It runs directly on this Mac, sealed by macOS so it cannot reach your files. Docker is used only for a Postgres or MySQL database you give it, and for languages this Mac has no tool for.")
                 .font(.callout).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12).padding(.bottom, 10)
@@ -229,6 +322,7 @@ struct ContentView: View {
                                             Text("\(entry.lastState), tried \(entry.times) time\(entry.times == 1 ? "" : "s")\(entry.videos.isEmpty ? "" : ", \(entry.videos.count) video\(entry.videos.count == 1 ? "" : "s")")").font(.caption).foregroundStyle(.secondary)
                                         }
                                         Spacer()
+                                        if let n = store.records.first(where: { $0.repo == entry.repo && $0.directory == entry.directory })?.versions.count { Button("Record (\(n))") { RecordWindow.open(repo: entry.repo, directory: entry.directory) }.controlSize(.small).accessibilityLabel("Record of \(entry.repo)").accessibilityIdentifier("record-\(entry.repo)") }
                                         Button("Try again") { store.start(entry.address) }.controlSize(.small).accessibilityLabel("Try \(entry.repo) again").accessibilityIdentifier("again-\(entry.repo)")
                                     }
                                     .padding(.vertical, 2)
@@ -250,7 +344,7 @@ struct ContentView: View {
 
     private func run() {
         guard RepoRef.parse(address) != nil else { return }
-        store.start(address)
+        store.start(address, runOnce: once)
         address = ""
     }
 }
@@ -285,23 +379,64 @@ struct Detail: View {
                         if !trial.videos.isEmpty {
                             Button("Videos (\(trial.videos.count))") { VideosWindow.open(store, repo: trial.repo, directory: trial.directory, videos: trial.videos) }.accessibilityLabel("Videos").accessibilityIdentifier("videos")
                         }
+                        if let newer = trial.newer, trial.state != .working { Button("Scan the new version (\(String(newer.prefix(7))))") { store.scanNew(trial.id) }.help("The repository has changed since the version on record, which is the one running. This runs the newest from a new scan and makes a record of it.").accessibilityLabel("Scan the new version").accessibilityIdentifier("scan-new") }
+                        if trial.version != nil, trial.state != .working { Button("Record") { RecordWindow.open(repo: trial.repo, directory: trial.directory) }.accessibilityLabel("Record").accessibilityIdentifier("record") }
                         if trial.inTab && trial.state != .working { Button("Run on the Mac instead") { store.runOnMac(trial.id) }.accessibilityLabel("Run on the Mac instead").accessibilityIdentifier("run-on-mac") }
-                        if trial.hasFiles && trial.plan?.stack != "page" && trial.state != .working {
-                            Menu(trial.database ? "Database: SQLite" : "Database") {
-                                if trial.database { Button("Take it away (deletes what is in it)") { store.setDatabase(trial.id, false) } }
-                                else { Button("Give it a SQLite database of its own") { store.setDatabase(trial.id, true) } }
+                        if trial.hasFiles && trial.plan?.stack != "page" && trial.state != .working && trial.state != .held {
+                            Menu(trial.databaseKind.map { "Database: \(Databases.names[$0] ?? $0)" } ?? "Database") {
+                                if let kind = trial.databaseKind {
+                                    if kind != "sqlite" { Button("Ask it something…") { DatabaseWindow.open(store, trial) } }
+                                    Button("Take it away (deletes what is in it)") { store.setDatabase(trial.id, nil) }
+                                } else {
+                                    Button("SQLite: a file in its folder; needs nothing") { store.setDatabase(trial.id, "sqlite") }
+                                    Button("Postgres: runs in Docker on this Mac") { store.setDatabase(trial.id, "postgres") }
+                                    Button("MySQL: runs in Docker on this Mac") { store.setDatabase(trial.id, "mysql") }
+                                }
                             }
-                            .fixedSize().help("A file in its folder, told to its program as DATABASE_URL and SQLITE_PATH. Postgres and MySQL are not offered: their servers are not on this Mac.").accessibilityLabel("Database").accessibilityIdentifier("database")
+                            .fixedSize().disabled(trial.busy).help("A database of the repository's own, told to its program as DATABASE_URL. SQLite is a file in its folder. Postgres and MySQL each run in Docker beside it, and need Docker to be running.").accessibilityLabel("Database").accessibilityIdentifier("database")
                         }
                         if trial.hasFiles && trial.state != .working { Button("Files…") { FilesWindow.open(store, trial) }.accessibilityLabel("Files").accessibilityIdentifier("files") }
-                        if trial.hasFiles && trial.state != .working { Button("Put it online…") { store.putOnline(trial.id) }.accessibilityLabel("Put it online").accessibilityIdentifier("put-online") }
+                        if trial.hasFiles && trial.state != .working && trial.state != .held { Button("Put it online…") { store.putOnline(trial.id) }.accessibilityLabel("Put it online").accessibilityIdentifier("put-online") }
                         if trial.hasFiles && trial.state != .working { Button("Keep a copy…") { keep(trial) }.accessibilityLabel("Keep a copy").accessibilityIdentifier("keep-a-copy") }
+                        if trial.state == .held {
+                            Button("Run it anyway") {
+                                let ask = NSAlert()
+                                ask.messageText = "Run it anyway?"
+                                ask.informativeText = "The reading of its code said to stop, for the reasons shown. If you go on it still runs inside the seal, which keeps it from your files; what it can still do is use the internet and this Mac's processor."
+                                ask.addButton(withTitle: "Run it anyway"); ask.addButton(withTitle: "Cancel")
+                                if ask.runModal() == .alertFirstButtonReturn { store.goOn(trial.id) }
+                            }.accessibilityLabel("Run it anyway").accessibilityIdentifier("run-anyway")
+                        }
                         Button("Remove", role: .destructive) { store.remove(trial.id) }.accessibilityLabel("Remove").accessibilityIdentifier("remove")
                     }
                 }
                 .padding(10)
+                if !trial.databaseNote.isEmpty {
+                    Text(trial.databaseNote).font(.callout).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 8).accessibilityIdentifier("database-note")
+                }
                 if !trial.onlineNote.isEmpty {
                     Text(trial.onlineNote).font(.callout).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 8)
+                }
+                if let card = trial.reading {
+                    let colour = card.level == "stop" ? Color.red : card.level == "warn" ? Color.orange : Color.secondary
+                    let lines = VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(card.lines.dropFirst().enumerated()), id: \.offset) { _, line in Text(line).font(.callout).foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
+                    }
+                    // A held repository shows why at once: that is what the person is being asked to decide on.
+                    if trial.state == .held {
+                        VStack(alignment: .leading, spacing: 6) { Text(card.headline).font(.headline).foregroundStyle(colour); lines }
+                            .padding(.horizontal, 10).padding(.bottom, 6).accessibilityIdentifier("reading")
+                    } else {
+                        DisclosureGroup(card.headline + (card.stopped && trial.readOK ? "; you said to run it anyway" : "")) { lines }
+                            .foregroundStyle(colour).padding(.horizontal, 10).padding(.bottom, 6).accessibilityIdentifier("reading")
+                    }
+                }
+                if !trial.seenNote.isEmpty { Text(trial.seenNote).font(.callout).foregroundStyle(.orange).padding(.horizontal, 10).padding(.bottom, 6).accessibilityIdentifier("seen") }
+                if !trial.attempts.isEmpty {
+                    DisclosureGroup("\(trial.attempts.count) way\(trial.attempts.count == 1 ? "" : "s") of running it tried") {
+                        VStack(alignment: .leading, spacing: 4) { ForEach(Array(trial.attempts.enumerated()), id: \.offset) { _, line in Text(line).font(.callout).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) } }
+                    }
+                    .foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 6).accessibilityIdentifier("attempts")
                 }
                 if !trial.note.isEmpty && (trial.state == .running || trial.state == .asleep) {
                     Text(trial.note).font(.callout).foregroundStyle(trial.inTab ? Color.secondary : Color.orange).padding(.horizontal, 10).padding(.bottom, 8)
@@ -564,7 +699,8 @@ final class FolderHandler: NSObject, WKURLSchemeHandler {
             task.didFinish()
             return
         }
-        let type = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        // WebAssembly has to be named as such, or the browser will not start it as it arrives.
+        let type = file.pathExtension.lowercased() == "wasm" ? "application/wasm" : UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         let headers = ["Content-Type": type, "Content-Length": String(data.count), "Cache-Control": "no-store"]
         task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!)
         task.didReceive(data)

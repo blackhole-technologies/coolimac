@@ -30,7 +30,11 @@ const editorLook = (p: Page, selector: string): Promise<string> => p.evaluate((s
   return `the Monaco editor, its text drawn in ${colours.size} colours`;
 }, selector);
 
-const env = { ...process.env, COOLIFY_DATA: mkdtempSync(join(tmpdir(), 'coolimac real ')) } as NodeJS.ProcessEnv;
+// PROVE_DATA names a data folder that is kept between runs, so that the run records made here build up; without
+// it each run starts from nothing in a folder of its own.
+const kept = process.env.PROVE_DATA;
+if (kept) mkdirSync(kept, { recursive: true });
+const env = { ...process.env, COOLIFY_DATA: kept ?? mkdtempSync(join(tmpdir(), 'coolimac real ')) } as NodeJS.ProcessEnv;
 delete env.PORT; delete env.COOLIFY_ENGINE; delete env.COOLIMAC_GITHUB_API; delete env.COOLIMAC_GITHUB_DOWNLOADS;
 const server: ChildProcess = spawn(process.execPath, [join(root, 'server.ts')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let base = '';
@@ -47,8 +51,9 @@ const page = await context.newPage();
 let ran = 0; let turnedAway = 0; let failed = 0;
 try {
   await page.goto(base + '/');
-  await page.waitForSelector('#auth input[name=name]');
-  await page.fill('#auth input[name=name]', 'Owner');
+  // A kept data folder already has its account: sign in instead of making one.
+  await page.waitForSelector('#auth input[name=email]');
+  if (await page.locator('#auth input[name=name]').count()) await page.fill('#auth input[name=name]', 'Owner');
   await page.fill('#auth input[name=email]', 'owner@example.com');
   await page.fill('#auth input[name=password]', 'a-proof-password');
   await page.click('#auth button');
@@ -56,10 +61,19 @@ try {
 
   for (const repo of repos) {
     const name = repo.replace(/^https:\/\/github\.com\//, '').split('/tree/')[0]!;
+    // With a kept data folder, an earlier try of the same repository may still be in the list: it is removed first,
+    // so that what is read below is this try and not the old one.
+    await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+    for (let n = 0; n < 5; n++) {
+      const old = page.locator('.card', { hasText: 'Tried repos' }).first().locator('tr', { hasText: name }).first();
+      if (!(await old.count()) || !(await old.locator('[data-remove]').count())) break;
+      await old.locator('[data-remove]').click(); await page.locator('.modal button.primary').click(); await page.locator('.overlay').waitFor({ state: 'detached' }); await sleep(800);
+    }
     const t0 = Date.now();
     await page.fill('#try input[name=url]', repo);
     await page.click('#try button');
-    const row = page.locator('tr', { hasText: name }).first();
+    // The row in the list of tries, not the Catalog's row for the same repository.
+    const row = page.locator('.card', { hasText: 'Tried repos' }).first().locator('tr', { hasText: name }).first();
     try { await row.waitFor({ timeout: 20000 }); } catch { console.log(`${repo}\n   refused before starting: ${((await page.textContent('.toast')) ?? 'no message').trim()}`); failed++; continue; }
     let text = '';
     for (let i = 0; i < Number(process.env.PROVE_WAIT ?? 1500); i++) { text = ((await row.textContent()) ?? '').replace(/\s+/g, ' '); if (!text.includes('Working')) break; await sleep(1000); }
@@ -68,12 +82,18 @@ try {
     console.log(`${repo}\n   ${state} after ${secs}s. ${text.replace(/ (Open|Output|Terminal|Keep a copy|Remove)\b/g, '').trim().slice(0, 420)}`);
     const file = name.replace(/[^A-Za-z0-9]+/g, '-');
     if (state === 'Running') {
+      // What the page's own scripts report: an empty page usually says why here.
+      const said: string[] = [];
+      const listen = (p: Page): void => { p.on('pageerror', (e) => said.push(`error: ${e.message}`)); p.on('console', (m) => { if (m.type() === 'error') said.push(`console: ${m.text()}`); }); p.on('requestfailed', (r) => said.push(`failed to load: ${r.url()}`)); };
+      context.once('page', listen);
       const [opened]: [Page, unknown] = await Promise.all([context.waitForEvent('page'), row.locator('a', { hasText: 'Open' }).first().click()]);
       await opened.waitForLoadState('load').catch(() => undefined);
-      await sleep(2500);
+      // PROVE_SHOT_WAIT: seconds to give a page that loads a large program (WebAssembly) before it is read and pictured.
+      await sleep(Number(process.env.PROVE_SHOT_WAIT ?? 2.5) * 1000);
       const title = await opened.title().catch(() => '');
       const body = ((await opened.textContent('body').catch(() => '')) ?? '').replace(/\s+/g, ' ').trim();
       console.log(`   opened ${opened.url()}: title "${title}", ${body.length} characters of text, starting "${body.slice(0, 90)}"`);
+      if (said.length) console.log(`   the page reported: ${[...new Set(said)].slice(0, 6).map((t) => t.slice(0, 220)).join(' || ')}`);
       await opened.screenshot({ path: join(shots, `real-${file}.png`) });
       await opened.close();
       if (body.length > 0 || title) ran++; else failed++;
@@ -170,7 +190,7 @@ try {
   if (process.env.PROVE_CODE) {
     const names = await page.locator('#code select option').allTextContents();
     console.log(`   "Write code and run it" offers: ${names.join(', ')}`);
-    for (const lang of ['python', 'swift', 'cpp']) {
+    for (const lang of ['python', 'swift', 'cpp', ...(names.some((n) => n.includes('(in Docker)')) ? ['php', 'kotlin', 'haskell'] : [])]) {
       await page.selectOption('#code select', lang);
       await page.locator('#code button.primary').click();
       let out = '';
@@ -187,19 +207,42 @@ try {
     await page.screenshot({ path: join(shots, 'real-write-code.png'), fullPage: true });
   }
   // A database of its own.
+  // PROVE_DB=sqlite | postgres | mysql: give the tried repository that kind of database through the page, and use it.
   if (process.env.PROVE_DB && (await page.locator('[data-db]').count())) {
-    await page.locator('[data-db]').first().click(); await page.waitForSelector('.modal');
+    const kind = ['postgres', 'mysql'].includes(process.env.PROVE_DB) ? process.env.PROVE_DB : 'sqlite';
+    await page.locator('[data-db]').first().click(); await page.waitForSelector('.modal select[name=kind]');
+    await page.selectOption('.modal select[name=kind]', kind);
     await page.locator('.modal button.primary').click();
-    await page.locator('.overlay').waitFor({ state: 'detached', timeout: 60000 });
-    await page.waitForSelector('[data-db][data-has="1"]');
+    await page.locator('.overlay').waitFor({ state: 'detached', timeout: 600000 });
+    await page.waitForSelector(`[data-db][data-has="${kind}"]`);
     console.log(`   the Database button now reads: ${((await page.locator('[data-db]').first().textContent()) ?? '').trim()}`);
+    if (kind !== 'sqlite') {
+      await page.locator('[data-db]').first().click(); await page.waitForSelector('.modal [data-sql]');
+      await page.fill('.modal [data-sql]', "create table notes(t text); insert into notes values ('kept in its own database'); select t from notes; select version();");
+      await page.locator('.modal [data-sql-run]').click();
+      let answer = '';
+      for (let i = 0; i < 60; i++) { await sleep(1000); answer = ((await page.textContent('.modal [data-sql-out]')) ?? '').trim(); if (answer && answer !== 'Asking.') break; }
+      console.log(`   asked in the page, the database answered: ${answer.replace(/\s+/g, ' ').slice(0, 260)}`);
+      await page.screenshot({ path: join(shots, `real-database-${kind}.png`) });
+      await page.keyboard.press('Escape'); await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+    }
     await page.locator('[data-once]').first().click(); await page.waitForSelector('.modal input[name=command]');
-    await page.fill('.modal input[name=command]', 'sqlite3 "$SQLITE_PATH" "create table notes(t); insert into notes values (\'kept in its own file\'); select t from notes;" && echo "DATABASE_URL=$DATABASE_URL" | sed "s|/.*/native/[a-z0-9]*|<its folder>|"');
+    await page.fill('.modal input[name=command]', kind === 'sqlite'
+      ? 'sqlite3 "$SQLITE_PATH" "create table notes(t); insert into notes values (\'kept in its own file\'); select t from notes;" && echo "DATABASE_URL=$DATABASE_URL" | sed "s|/.*/native/[a-z0-9]*|<its folder>|"'
+      : `python3 -c "import os, socket; socket.create_connection(('127.0.0.1', int(os.environ['${kind === 'postgres' ? 'PGPORT' : 'MYSQL_PORT'}'])), 5); print('told:', os.environ['DATABASE_URL'].split(':')[0], '- database reached from inside the seal')"`);
     await page.locator('.modal button.primary').click();
     let out = '';
     for (let i = 0; i < 60; i++) { await sleep(1000); out = ((await page.textContent('[data-once-out]')) ?? '').trim(); if (out && out !== 'Running.') break; }
     console.log(`   a command run in it used the database: ${out.replace(/\s+/g, ' ').slice(0, 200)}`);
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+    if (kind !== 'sqlite') {
+      const { execFileSync } = await import('node:child_process');
+      const left = (): string => execFileSync('docker', ['ps', '-aq', '--filter', 'label=coolimac=database'], { encoding: 'utf8' }).trim();
+      console.log(`   database containers while it has one: ${left().split('\n').filter(Boolean).length}`);
+      await page.locator('[data-db]').first().click(); await page.waitForSelector('.modal button.primary');
+      await page.locator('.modal button.primary').click(); await page.locator('.overlay').waitFor({ state: 'detached', timeout: 60000 });
+      console.log(`   after "Take it away": the button reads "${((await page.locator('[data-db]').first().textContent()) ?? '').trim()}", database containers left: ${left().split('\n').filter(Boolean).length}`);
+    }
   }
   // One command, run once with limits.
   if (process.env.PROVE_COMMAND && (await page.locator('[data-once]').count())) {

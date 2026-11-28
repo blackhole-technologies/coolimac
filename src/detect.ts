@@ -3,6 +3,7 @@
 // The native app's Detect.swift follows this file rule for rule; `test/plan-parity.test.ts` holds them together.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 
 export type Stack = 'page' | 'node' | 'python' | 'go' | 'rust';
 
@@ -55,6 +56,59 @@ function fitsTab(dir: string, pkg: Pkg & { workspaces?: unknown }, deps: Record<
   const config = ['vite.config.ts', 'vite.config.js', 'vite.config.mjs', 'vite.config.mts'].map((f) => { try { return readFileSync(join(dir, f), 'utf8'); } catch { return null; } }).find((t) => t !== null) ?? '';
   const root = /\broot\s*:\s*['"`]([^'"`]+)['"`]/.exec(config)?.[1] ?? '.';
   return !root.startsWith('/') && !root.includes('..') && isFile(join(dir, root), 'index.html');
+}
+
+/**
+ * The older Node an old project needs, or null. This Mac's Node is far newer than what a project from some years
+ * ago was written for, and such a project stops inside its own old packages (Doodle3D-Transform: webpack 3's server
+ * asks Node for a part that newer Nodes no longer have). A project is taken as old when it uses webpack 4 or older,
+ * its old dev server, Babel 6 or node-sass, or when it names a Node of 18 or older itself (.nvmrc, .node-version,
+ * or `engines.node` with an upper limit). Node 16 is the oldest made for Apple silicon.
+ */
+export function olderNode(dir: string): number | null {
+  let pkg: Pkg & { engines?: { node?: string } } = {};
+  try { pkg = JSON.parse(read(dir, 'package.json') ?? '{}') as typeof pkg; } catch { return null; }
+  const deps: Record<string, string> = { ...pkg.dependencies, ...pkg.devDependencies };
+  const major = (v: string | undefined): number | null => { const m = /(\d+)/.exec(v ?? ''); return m ? Number(m[1]) : null; };
+  const fit = (m: number | null): number | null => (m === null || m > 18 ? null : Math.max(16, m));
+  const named = /^\s*v?(\d+)/.exec(read(dir, '.nvmrc') ?? read(dir, '.node-version') ?? '');
+  if (named) return fit(Number(named[1]));
+  const engine = String(pkg.engines?.node ?? '').trim();
+  const below = /<\s*(=?)\s*(\d+)/.exec(engine);
+  if (below) return fit(Number(below[2]) - (below[1] ? 0 : 1));
+  if (/^[~^]?\s*\d+(\.(\d+|x|\*))*$/.test(engine)) return fit(major(engine));
+  const old = (name: string, upTo: number): boolean => { const m = major(deps[name]); return m !== null && m <= upTo && !/^(github:|git|https?:|file:|\*|latest)/.test(deps[name] ?? ''); };
+  return old('webpack', 4) || old('webpack-dev-server', 3) || 'babel-core' in deps || 'node-sass' in deps ? 16 : null;
+}
+/**
+ * Fetches that Node once into the shared tools folder (from nodejs.org) and puts it in front of this Mac's. For Node 16
+ * the Intel build is taken when this Mac can run Intel programs (Rosetta): the packages of that time with a part in C
+ * ship that part ready-made for Intel Macs only, and do not compile for Apple silicon (Doodle3D-Transform's leveldown).
+ */
+export const olderNodeGet = (m: number): string => `A=arm64; ${m <= 16 ? 'arch -x86_64 /usr/bin/true 2>/dev/null && A=x64; ' : ''}N="$COOLIMAC_TOOLS_STORE/node-${m}-$A"; [ -x "$N/bin/node" ] || { F=$(curl -fsSL https://nodejs.org/dist/latest-v${m}.x/SHASUMS256.txt | grep -o "node-v[0-9.]*-darwin-$A.tar.gz" | head -1); [ -n "$F" ] && mkdir -p "$N" && curl -fsSL "https://nodejs.org/dist/latest-v${m}.x/$F" | tar -xz -C "$N" --strip-components 1; }; export PATH="$N/bin:$PATH"`;
+/**
+ * What a command needs fetched into the stores every trial shares (Trunk and its helpers, an older Node, a Python),
+ * as one command of Coolimac's own that runs nothing of the repository's; null when it needs nothing. The stores
+ * can only be read by a repository's own commands, so that no repository can change a tool a later one will run
+ * (found by the audit of 28 November 2026). The engine runs this first, by itself, with the stores open to it.
+ */
+export function storeFetch(command: string): { tools: string | null; python: string | null } | null {
+  const tools: string[] = [];
+  if (command.includes(TRUNK_GET)) tools.push(`${TRUNK_GET} && ${BINDGEN_GET}`);
+  const node = olderNodePart(command.slice(Math.max(0, command.indexOf('A=arm64; '))));
+  if (node) tools.push(node.replace(/; $/, ''));
+  const python = /uv venv -q --python (\d+\.\d+)\b/.exec(command)?.[1];
+  return tools.length || python ? { tools: tools.length ? tools.join('; ') : null, python: python ? `uv python install --no-config ${python}` : null } : null;
+}
+/** The part of an install or start command that fetches an older Node, or '' when it has none. */
+export const olderNodePart = (command: string | null | undefined): string => /^A=arm64; .*?export PATH="\$N\/bin:\$PATH"; /.exec(command ?? '')?.[0] ?? '';
+/** A Node plan, changed to use the older Node its project needs. A project run in the browser tab is left alone: nothing of it runs on Node. */
+function withOlderNode(dir: string, plan: RunPlan | NoPlan | null): RunPlan | NoPlan | null {
+  if (!plan || 'cannot' in plan || plan.stack !== 'node' || plan.kind === 'tab') return plan;
+  const m = olderNode(dir);
+  if (m === null) return plan;
+  const get = olderNodeGet(m);
+  return { ...plan, why: `${plan.why} It is an old project, so Node ${m} is fetched for it and used instead of this Mac's.`, install: plan.install ? `${get}; { ${plan.install}; }` : null, start: plan.start ? `${get}; ${plan.start}` : null };
 }
 
 function detectNode(dir: string, installed: (tool: string) => boolean, tab: boolean): RunPlan | NoPlan | null {
@@ -261,6 +315,44 @@ function detectGo(dir: string, installed: (tool: string) => boolean = () => fals
   return { ...base, kind: 'tool', why: 'A Go command-line tool. It is built, and you type to it in its terminal.', start: null, hint: './.coolimac-app --help' };
 }
 
+/**
+ * Trunk (the tool that builds a Rust app for the browser), fetched once into Coolimac's shared tools folder from its
+ * own releases. One version is named, because the helpers below have to match what that version asks for.
+ */
+export const TRUNK_GET = '{ [ -x "$COOLIMAC_TOOLS_STORE/bin/trunk" ] || { mkdir -p "$COOLIMAC_TOOLS_STORE/bin" && curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-$(uname -m | sed s/arm64/aarch64/)-apple-darwin.tar.gz" | tar -xz -C "$COOLIMAC_TOOLS_STORE/bin"; }; }';
+
+/**
+ * Trunk downloads its two helpers itself, which fails inside the seal (seen on storytold/gridcraft: "error sending
+ * request", then "bad certificate format"). So they are fetched here the way Trunk is, and put on the PATH, where
+ * Trunk takes them: `wasm-bindgen` at the version the project's Cargo.lock names, and `wasm-opt` (binaryen) at the
+ * version Trunk 0.22.2 asks for.
+ */
+export const BINDGEN_GET = 'V=$(awk \'/^name = "wasm-bindgen"$/{getline; gsub(/[^0-9.]/,""); print; exit}\' Cargo.lock 2>/dev/null); A=$(uname -m | sed s/arm64/aarch64/); if [ -n "$V" ]; then B="$COOLIMAC_TOOLS_STORE/wasm-bindgen-$V"; [ -x "$B/wasm-bindgen" ] || { mkdir -p "$B" && curl -fsSL "https://github.com/rustwasm/wasm-bindgen/releases/download/$V/wasm-bindgen-$V-$A-apple-darwin.tar.gz" | tar -xz -C "$B" --strip-components 1; }; export PATH="$B:$PATH"; fi; O="$COOLIMAC_TOOLS_STORE/binaryen-131"; [ -x "$O/bin/wasm-opt" ] || { mkdir -p "$O" && curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-$(uname -m)-macos.tar.gz" | tar -xz -C "$O" --strip-components 1; }; export PATH="$O/bin:$PATH"';
+
+/**
+ * GitTube's desktop-web (the owner's bit-tube project, apps/desktop-web): it builds an eframe desktop app so that
+ * its window is served as a page. Coolimac uses it as it is when it is on this Mac. COOLIMAC_DESKTOP_WEB names
+ * another place for it; set to nothing, it is not used.
+ */
+export function desktopWeb(): string | null {
+  const p = process.env.COOLIMAC_DESKTOP_WEB ?? join(homedir(), 'Projects', 'bit-tube', 'apps', 'desktop-web', 'src', 'main.ts');
+  return p && existsSync(p) ? p : null;
+}
+
+/**
+ * A project may pin one exact Rust (rust-toolchain.toml) that this Mac does not have, while its own Cargo.toml says
+ * an older Rust is enough (`rust-version`). Then this Mac's Rust is used for it: the project says itself that this is
+ * safe (storytold/photocraft pins 1.100.0, its sources need 1.95; this Mac has 1.99). Checked when the command runs,
+ * by whether that Rust's folder is there with every target the pin lists (rustup itself lists a folder's own
+ * pin as if it were installed). Without a `rust-version`, the pin is kept and the reason is said as before.
+ */
+export const RUST_PIN = 'T=$(sed -n \'s/^ *channel *= *"\\([^"]*\\)".*/\\1/p\' rust-toolchain.toml 2>/dev/null; [ -f rust-toolchain ] && head -1 rust-toolchain); D="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$T-$(uname -m | sed s/arm64/aarch64/)-apple-darwin"; H=1; [ -d "$D" ] || H=; for G in $(sed -n \'s/^ *targets *= *\\[\\(.*\\)\\].*/\\1/p\' rust-toolchain.toml 2>/dev/null | tr -d \'" \' | tr \',\' \' \'); do [ -d "$D/lib/rustlib/$G" ] || H=; done; if [ -n "$T" ] && [ -z "$H" ]; then export RUSTUP_TOOLCHAIN=stable; echo "[it asks for Rust $T, which this Mac does not have; its own Cargo.toml says an older Rust is enough, so this Mac\'s is used]"; fi';
+function withRustPin(dir: string, plan: RunPlan | NoPlan | null): RunPlan | NoPlan | null {
+  if (!plan || 'cannot' in plan || plan.stack !== 'rust' || !(isFile(dir, 'rust-toolchain.toml') || isFile(dir, 'rust-toolchain'))) return plan;
+  if (!/^\s*rust-version\s*=/m.test(read(dir, 'Cargo.toml') ?? '')) return plan;
+  return { ...plan, install: plan.install ? `${RUST_PIN}; ${plan.install}` : null, start: plan.start && plan.kind !== 'page' ? `${RUST_PIN}; ${plan.start}` : plan.start };
+}
+
 function detectRust(dir: string): RunPlan | NoPlan | null {
   const cargo = read(dir, 'Cargo.toml');
   if (cargo === null) return null;
@@ -268,7 +360,37 @@ function detectRust(dir: string): RunPlan | NoPlan | null {
   const deps = (name: string): boolean => anySource(tomls, new RegExp(`^\\s*(\\[(?:[^\\]]*\\.)?dependencies\\.${name}\\]|${name}\\s*(=|\\.workspace|\\.version))`, 'm'));
   const WEB = ['actix-web', 'axum', 'rocket', 'warp', 'poem', 'salvo', 'tide', 'tiny_http', 'hyper', 'rouille'];
   const WINDOW = ['eframe', 'winit', 'iced', 'tauri', 'bevy', 'slint', 'gtk4', 'gtk', 'macroquad', 'ggez', 'sdl2'];
+  // A Rust app with a browser build made by Trunk (a folder with a Trunk.toml, or an index.html that says
+  // `data-trunk`) is built to WebAssembly and shown as a page: nothing of it runs on the Mac once it is built
+  // (gridcraft and the other storytold apps, which are desktop apps with a web build beside them).
+  const trunkAt = sources(dir, (n) => n === 'Trunk.toml' || n === 'index.html', 3)
+    .filter((f) => f.endsWith('Trunk.toml') || /data-trunk/.test(read(join(f, '..'), 'index.html') ?? ''))
+    .map((f) => join(f, '..')).filter((d) => isFile(d, 'index.html'))
+    .sort((a, b) => a.split('/').length - b.split('/').length)[0];
+  if (trunkAt) {
+    const rel = trunkAt === dir ? '.' : trunkAt.slice(dir.length + 1);
+    const dist = /^\s*dist\s*=\s*["']([^"']+)["']/m.exec(read(trunkAt, 'Trunk.toml') ?? '')?.[1] ?? 'dist';
+    // Where the built page lands, from the project's folder (`../../dist/web` from `apps/web` is `dist/web`).
+    const parts: string[] = [];
+    for (const p of `${rel}/${dist}`.split('/')) { if (p === '..') parts.pop(); else if (p && p !== '.') parts.push(p); }
+    if (/^[\w./-]+$/.test(rel) && /^[\w./-]+$/.test(dist) && !dist.startsWith('/')) {
+      return { stack: 'rust', kind: 'page', why: 'A Rust app with a browser build (Trunk). It is built to WebAssembly once, and then runs in the browser tab; nothing of it runs on this Mac after that.', install: `${TRUNK_GET} && ${BINDGEN_GET}; (cd ${rel} && "$COOLIMAC_TOOLS_STORE/bin/trunk" build --release)`, start: null, pageFolders: [parts.join('/')], tools: ['cargo'], hint: null };
+    }
+  }
   const window = WINDOW.find(deps);
+  // An eframe app is not turned away when GitTube's desktop-web is here: it is built with it and its window is shown
+  // as a page (the storytold repositories, which GitTube already runs this way).
+  if (window === 'eframe' && desktopWeb()) {
+    const uses = /^\s*\[(?:[^\]]*\.)?dependencies\.eframe\]|^\s*eframe\s*(?:=|\.workspace\b|\.version\b|\.path\b)/m;
+    const crate = tomls.map((f) => ({ folder: join(f, '..'), toml: read(join(f, '..'), 'Cargo.toml') ?? '' }))
+      .filter(({ folder, toml }) => /^\s*\[package\]/m.test(toml) && uses.test(toml) && (/^\s*\[\[bin\]\]/m.test(toml) || isFile(join(folder, 'src'), 'main.rs')))
+      .sort((a, b) => a.folder.split('/').length - b.folder.split('/').length)[0];
+    const rel = crate ? (crate.folder === dir ? '.' : crate.folder.slice(dir.length + 1)) : null;
+    if (rel !== null && /^[\w./-]+$/.test(rel)) {
+      const app = `node "$COOLIMAC_DESKTOP_WEB" --eframe ${rel}`;
+      return { stack: 'rust', kind: 'server', why: "A desktop app built on eframe. Its window is shown as a page: it is built with GitTube's desktop-web, which stands in for the window.", install: `${app} --build`, start: app, pageFolders: [], tools: ['cargo', 'node'], hint: null };
+    }
+  }
   if (window) return { cannot: `It is a desktop app that opens its own window (${window}), not a page or a tool you type to. It needs to be installed on your own machine.` };
   const base = { stack: 'rust' as const, install: 'cargo build --release', pageFolders: [], tools: ['cargo'] };
   if (WEB.some(deps)) return { ...base, kind: 'server', why: 'A Rust program that serves a page. It is built, then started.', start: 'cargo run --release', hint: null };
@@ -314,7 +436,7 @@ function detectBy(dir: string, installed: (tool: string) => boolean, tab: boolea
     const missing = plan.tools.find((t) => !installed(t));
     return missing ? { cannot: `It needs ${missing === 'cargo' ? 'Rust' : missing === 'python3' ? 'Python' : missing === 'go' ? 'Go' : missing === 'node' ? 'Node' : missing}, which is not installed on this Mac.` } : plan;
   };
-  const found = need(detectNode(dir, installed, tab)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir, installed)) ?? need(detectRust(dir));
+  const found = need(withOlderNode(dir, detectNode(dir, installed, tab))) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir, installed)) ?? need(withRustPin(dir, detectRust(dir)));
   if (found) return found;
   if (isFile(dir, 'index.html')) return { stack: 'page', kind: 'page', why: 'A plain web page (index.html). Its files are shown as they are.', install: null, start: null, pageFolders: [''], tools: [], hint: null };
   const sub = ['public', 'docs', 'site', 'www', 'dist'].find((d) => isFile(join(dir, d), 'index.html'));

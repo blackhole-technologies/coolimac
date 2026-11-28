@@ -7,14 +7,14 @@ import { createServer, type Server as HttpServer } from 'node:http';
 import { connect, createServer as createNetServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync, renameSync, readdirSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, unlinkSync, writeSync, mkdtempSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { ctx } from './context.ts';
-import { proxyEnv, startEgress } from './egress.ts';
-import type { RunPlan } from './detect.ts';
+import { closeEgress, proxyEnv, startEgress } from './egress.ts';
+import { desktopWeb, storeFetch, type RunPlan } from './detect.ts';
 
 function root(): string { return join(ctx().dataDir, 'native'); }
 export function nativeDir(uuid: string): string {
@@ -113,12 +113,17 @@ export function toolFolders(tools: string[]): string[] {
  *   background jobs): every such request is refused except the few a program needs to run at all;
  * - see or signal other programs;
  * - make any outgoing connection except to the app's proxy (egress.ts), which passes only public internet addresses.
+ * - touch the files the app itself keeps in the trial's folder and later reads, writes or runs outside the seal:
+ *   its output log, the seal's own rule file, the hook files, and the `src` folder as a whole (a program may
+ *   change what is in `src`, but not replace `src` with a link to somewhere else). Shown by test on 28 November:
+ *   before this rule a sealed program could put a link where its log was and have the app write its output into
+ *   any file of the owner's, and could overwrite the rule file its next start was sealed by.
  * What the seal cannot do: stop a program from listening on every network address (tested: no sandbox rule
  * does). Node and Python programs are made to listen on this Mac only by `loopbackHooks`; for any other program
  * `listening` reports when it listens more widely, and the trial says so.
  * Later rules win over earlier ones.
  */
-export function sealProfile(dir: string, proxyPort: number, readable: string[] = toolFolders([]), writable: string[] = []): string {
+export function sealProfile(dir: string, proxyPort: number, readable: string[] = toolFolders([]), writable: string[] = [], localPorts: number[] = []): string {
   const q = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   // A program walks down from the top of the disk to find itself, so it must be able to see that each folder on
   // the way exists (their names only, never what is in them).
@@ -131,6 +136,7 @@ export function sealProfile(dir: string, proxyPort: number, readable: string[] =
 (allow file-read* (subpath ${q(dir)})${[...readable, ...writable].map((r) => ` (subpath ${q(r)})`).join('')})
 (deny file-write* (subpath "/"))
 (allow file-write* (subpath ${q(dir)})${writable.map((w) => ` (subpath ${q(w)})`).join('')} (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+(deny file-write* (literal ${q(join(dir, 'output.log'))}) (literal ${q(join(dir, 'seal.sb'))}) (literal ${q(join(dir, 'src'))}) (literal ${q(join(dir, 'hooks'))}) (subpath ${q(join(dir, 'hooks'))}))
 (deny mach-lookup)
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.notification_center") (global-name "com.apple.logd") (global-name "com.apple.system.logger") (global-name "com.apple.diagnosticd") (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
 (deny appleevent-send)
@@ -138,7 +144,7 @@ export function sealProfile(dir: string, proxyPort: number, readable: string[] =
 (deny process-info* (target others))
 (deny network-outbound)
 (allow network-outbound (remote ip "localhost:${proxyPort}"))
-`;
+${localPorts.map((p) => `(allow network-outbound (remote ip "localhost:${p}"))\n`).join('')}`;
 }
 
 function freePort(): Promise<number> {
@@ -171,7 +177,9 @@ export function sealedEnv(dir: string, tools: string[], port: number, proxy: num
  * Two small files written into a trial's folder that make Node and Python programs listen on this Mac only
  * (127.0.0.1) when they ask for every address. They are the app's own, generated here; nothing of the repository.
  */
-const NODE_HOOK = `import net from 'node:net';
+// Written the old way (`require`) and loaded with `--require`, which every Node understands: a project may bring an
+// older Node of its own (pnpm fetched Node 16 for Doodle3D-Transform), and Node before 18 refuses `--import`.
+const NODE_HOOK = `const net = require('net');
 const wide = (h) => h === undefined || h === null || h === '' || h === '0.0.0.0' || h === '::' || h === '::0';
 const listen = net.Server.prototype.listen;
 net.Server.prototype.listen = function (...args) {
@@ -197,10 +205,10 @@ _s.socket.bind = _loopback
 function loopbackHooks(real: string): Record<string, string> {
   const dir = join(real, 'hooks');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'loopback.mjs'), NODE_HOOK);
+  writeFileSync(join(dir, 'loopback.cjs'), NODE_HOOK);
   writeFileSync(join(dir, 'sitecustomize.py'), PYTHON_HOOK);
-  // As a file address, so a space in the folder's name ("Application Support") does not split the setting in two.
-  return { NODE_OPTIONS: `--import=${pathToFileURL(join(dir, 'loopback.mjs')).href}`, PYTHONPATH: dir };
+  // In double quotes, so a space in the folder's name ("Application Support") does not split the setting in two.
+  return { NODE_OPTIONS: `--require "${join(dir, 'loopback.cjs')}"`, PYTHONPATH: dir };
 }
 
 export interface NativeRun { child: ChildProcess; port: number; log: string; }
@@ -210,6 +218,8 @@ const APP_ROOT = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
 export const tabServer = (): string => join(APP_ROOT, 'src', 'tab', 'server.ts');
 /** The one store of packages shared by every repository run in the browser tab. */
 export function tabStore(): string { const d = join(ctx().dataDir, 'packages'); mkdirSync(d, { recursive: true }); return realpathSync(d); }
+/** Tools Coolimac fetches for projects that need one this Mac does not have (Trunk), kept once for every trial. */
+export function toolsStore(): string { const d = join(ctx().dataDir, 'tools'); mkdirSync(d, { recursive: true }); return realpathSync(d); }
 /** The Pythons `uv` has fetched for projects that need one this Mac does not have, shared by every trial. */
 export function pythonStore(): string { const d = join(ctx().dataDir, 'pythons'); mkdirSync(d, { recursive: true }); return realpathSync(d); }
 const tabReadable = (): string[] => [join(APP_ROOT, 'src', 'tab'), join(APP_ROOT, 'package.json'), ...['esbuild', '@esbuild', 'es-module-lexer'].map((m) => join(APP_ROOT, 'node_modules', m))];
@@ -219,13 +229,19 @@ function prepare(dir: string, plan: Pick<RunPlan, 'tools'> & { kind?: RunPlan['k
   for (const d of ['home', 'tmp', 'cache']) mkdirSync(join(real, d), { recursive: true });
   const profile = join(real, 'seal.sb');
   const tab = plan.kind === 'tab';
+  // An eframe app is built and served by GitTube's desktop-web, which the seal must let it read.
+  const helper = `${(plan as Partial<RunPlan>).install ?? ''}${(plan as Partial<RunPlan>).start ?? ''}`.includes('$COOLIMAC_DESKTOP_WEB') ? desktopWeb() : null;
+  const helperFolders = helper ? [realpathSync(join(helper, '..', '..')), ...[join(helper, '..', '..', '..', '..', 'node_modules')].filter((d) => existsSync(d)).map((d) => realpathSync(d))] : [];
   // uv fetches the Python a project needs once, into a folder every trial shares.
   const uv = plan.tools.includes('uv');
-  writeFileSync(profile, sealProfile(real, proxy, [...toolFolders(plan.tools), ...(tab ? tabReadable() : [])], [...(tab ? [tabStore()] : []), ...(uv ? [pythonStore()] : [])]));
+  // A Postgres or MySQL database of its own runs in Docker beside it (the owner allowed Docker for these on
+  // 28 November 2026); the program is told where it is, and the seal lets it reach that one port on this Mac.
+  const served = ((): { env: Record<string, string>; port: number } | null => { try { return JSON.parse(readFileSync(join(real, 'data', 'database.json'), 'utf8')) as { env: Record<string, string>; port: number }; } catch { return null; } })();
+  writeFileSync(profile, sealProfile(real, proxy, [...toolFolders(plan.tools), ...(tab ? tabReadable() : []), ...helperFolders, toolsStore(), ...(uv ? [pythonStore()] : [])], [...(tab ? [tabStore()] : [])], served ? [served.port] : []));
   // A database of its own (compiler's SQLite pen database): a file in the trial's folder that the program is told
   // about the way compiler tells a pen, once the person has given the repository one.
   const db = join(real, 'data', 'app.db');
-  return { real, profile, extra: { ...(tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {}), ...(uv ? { UV_PYTHON_INSTALL_DIR: pythonStore() } : {}), ...(existsSync(db) ? { DATABASE_URL: `file:${db}`, SQLITE_PATH: db } : {}) } };
+  return { real, profile, extra: { COOLIMAC_TOOLS_STORE: toolsStore(), ...(helper ? { COOLIMAC_DESKTOP_WEB: helper } : {}), ...(tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {}), ...(uv ? { UV_PYTHON_INSTALL_DIR: pythonStore() } : {}), ...(existsSync(db) ? { DATABASE_URL: `file:${db}`, SQLITE_PATH: db } : {}), ...(served?.env ?? {}) } };
 }
 
 function projectFolder(real: string, folder?: string): string {
@@ -239,25 +255,47 @@ function projectFolder(real: string, folder?: string): string {
  * `what` is 'install' to stop after installing (a page that has to be built, or a tool), or 'run' for both.
  */
 export async function startProgram(dir: string, plan: RunPlan, what: 'install' | 'run', folder?: string): Promise<NativeRun> {
-  const proxy = await startEgress();
+  const proxy = await startEgress(realpathSync(dir)); // this trial's own door, with its own record of what it asks for
   const { real, profile, extra } = prepare(dir, plan, proxy);
   const src = projectFolder(real, folder);
   const port = await freePort();
   const log = join(real, 'output.log');
-  if (!existsSync(log)) writeFileSync(log, '');
+  const out = openLog(log);
+  // What the commands need from the shared stores is fetched first, by a command of Coolimac's own, in a seal of
+  // its own that may write to the stores. The repository's commands, below, can only read them.
+  const need = storeFetch(`${plan.install ?? ''}\n${what === 'run' ? plan.start ?? '' : ''}`);
+  if (need) {
+    const home = mkdtempSync(join(real, 'fetch-'));
+    const fetchProfile = join(real, 'seal-fetch.sb');
+    writeFileSync(fetchProfile, sealProfile(real, proxy, [...toolFolders(plan.tools)], [toolsStore(), pythonStore()]));
+    const env = { ...sealedEnv(real, plan.tools, port, proxy), ...extra, HOME: home, UV_PYTHON_INSTALL_DIR: pythonStore() };
+    for (const [command, cwd] of [[need.tools, src], [need.python, home]] as Array<[string | null, string]>) {
+      if (!command) continue;
+      await new Promise<void>((done) => {
+        const fetch = spawn('/usr/bin/sandbox-exec', ['-f', fetchProfile, '/bin/sh', '-c', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env });
+        const say = (b: Buffer): void => { try { if (out !== null) writeSync(out, b); } catch { /* folder removed */ } };
+        fetch.stdout!.on('data', say); fetch.stderr!.on('data', say);
+        const timer = setTimeout(() => fetch.kill('SIGKILL'), 600_000);
+        fetch.on('error', () => { clearTimeout(timer); done(); });
+        fetch.on('close', () => { clearTimeout(timer); done(); });
+      });
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
   const steps: string[] = [];
   if (plan.install) steps.push(`echo "[installing]" && ${plan.install}`);
   if (what === 'run' && plan.start) steps.push(`echo "[starting]" && ${plan.start}`);
   if (!steps.length) steps.push('true');
   const child = spawn('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', steps.join(' && ')], { cwd: src, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...sealedEnv(real, plan.tools, port, proxy), ...loopbackHooks(real), ...extra } });
-  const write = (b: Buffer): void => { try { appendFileSync(log, b); } catch { /* folder removed */ } };
+  const write = (b: Buffer): void => { try { if (out !== null) writeSync(out, b); } catch { /* folder removed */ } };
+  child.on('close', () => { try { if (out !== null) closeSync(out); } catch { /* already closed */ } });
   child.stdout!.on('data', write); child.stderr!.on('data', write);
   return { child, port, log };
 }
 
 /** What to start a sealed shell with, for a pseudo-terminal: the program, its arguments, its folder and its environment. */
 export async function sealedShell(dir: string, plan: Pick<RunPlan, 'tools'>, folder?: string): Promise<{ file: string; args: string[]; cwd: string; env: Record<string, string> }> {
-  const proxy = await startEgress();
+  const proxy = await startEgress(realpathSync(dir)); // this trial's own door, with its own record of what it asks for
   const { real, profile, extra } = prepare(dir, plan, proxy);
   return { file: '/usr/bin/sandbox-exec', args: ['-f', profile, '/bin/zsh', '-f', '-i'], cwd: projectFolder(real, folder), env: { ...sealedEnv(real, plan.tools, await freePort(), proxy), ...loopbackHooks(real), ...extra, PS1: '%1~ %# ' } };
 }
@@ -313,19 +351,86 @@ export function archive(dir: string): ChildProcess {
 }
 
 export function lastLines(log: string, n = 3): string {
-  try { return readFileSync(log, 'utf8').trim().split('\n').slice(-n).join(' | ').slice(0, 300); } catch { return ''; }
+  return readLog(log, 16_000).trim().split('\n').slice(-n).join(' | ').slice(0, 300);
+}
+
+/**
+ * Opens a trial's log for adding to, never through a link: a link found where the log should be (left by a
+ * program run before the seal refused that) is removed and a fresh log made. Null when it cannot be opened.
+ */
+function openLog(log: string): number | null {
+  const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW;
+  try { return openSync(log, flags, 0o600); } catch { /* a link, or something else in its place */ }
+  try { if (lstatSync(log).isSymbolicLink()) unlinkSync(log); return openSync(log, flags, 0o600); } catch { return null; }
+}
+/** The end of a trial's log, read without following a link; '' when it is not a plain file. */
+export function readLog(log: string, bytes = 200_000): string {
+  let fd: number;
+  try { fd = openSync(log, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return ''; }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return '';
+    const n = Math.min(bytes, st.size);
+    const buf = Buffer.allocUnsafe(n);
+    return buf.subarray(0, readSync(fd, buf, 0, n, st.size - n)).toString('utf8');
+  } catch { return ''; } finally { closeSync(fd); }
+}
+
+/**
+ * Stops whatever of a trial is still running after its own group has been stopped: a program can leave its group
+ * (shown by test on 28 November), and is then missed by the stop. Every process of this user whose working folder
+ * is inside the trial's folder is stopped. A program that also moves its working folder elsewhere is not found
+ * this way; macOS gives no way to hold a whole family of processes without a machine of their own.
+ */
+export function sweep(dir: string): number {
+  let real: string;
+  try { real = realpathSync(dir); } catch { return 0; }
+  const r = spawnSync('/usr/sbin/lsof', ['-a', '-d', 'cwd', '-Fpn'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  let pid = 0; let stopped = 0;
+  for (const line of (r.stdout ?? '').split('\n')) {
+    if (line[0] === 'p') pid = Number(line.slice(1));
+    else if (line[0] === 'n' && pid > 1 && pid !== process.pid && (line.slice(1) === real || line.slice(1).startsWith(real + sep))) {
+      try { process.kill(pid, 'SIGKILL'); stopped++; } catch { /* already gone */ }
+    }
+  }
+  return stopped;
 }
 
 /** Stops a sealed program and everything it started. */
 export function stopRun(run: NativeRun): void {
   try { if (run.child.pid) process.kill(-run.child.pid, 'SIGKILL'); } catch { /* already gone */ }
+  sweep(dirname(run.log));
 }
 
 /** Removes one trial's folder. Only a folder directly inside this app's own `native` folder is ever removed. */
 export function removeNativeDir(uuid: string): void {
   const dir = nativeDir(uuid);
   if (dirname(dir) !== root() || !existsSync(dir)) return;
-  // Some tools leave folders nobody may write to (Go's package cache), which cannot be deleted as they are.
-  try { execFileSync('/bin/chmod', ['-R', 'u+w', dir], { stdio: 'ignore' }); } catch { /* removed as far as it goes */ }
-  try { rmSync(dir, { recursive: true, force: true }); } catch { /* something in it is still held; it is removed at the next start */ }
+  try { closeEgress(realpathSync(dir)); } catch { /* it had no door */ }
+  sweep(dir);
+  // A built Rust or Node project is gigabytes: deleting it in one step froze the whole app for minutes, long
+  // enough for the next download to give up (seen on the storytold apps). So the folder is moved aside at once,
+  // which is instant, and deleted by a process of its own.
+  const trash = join(ctx().dataDir, 'trash');
+  const aside = join(trash, `${uuid}-${Date.now()}`);
+  try { mkdirSync(trash, { recursive: true }); renameSync(dir, aside); } catch {
+    try { execFileSync('/bin/chmod', ['-R', 'u+w', dir], { stdio: 'ignore' }); } catch { /* removed as far as it goes */ }
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* something in it is still held; it is removed at the next start */ }
+    return;
+  }
+  emptyTrash(aside);
+}
+/**
+ * Deletes one folder that was moved aside (or, with none named, everything left in the trash by a run of the app
+ * that was closed before it finished), in a process of its own. Some tools leave folders nobody may write to
+ * (Go's package cache), which cannot be deleted as they are: they are made writable first.
+ */
+export function emptyTrash(one?: string): void {
+  const trash = join(ctx().dataDir, 'trash');
+  if (!existsSync(trash) || (one !== undefined && dirname(one) !== trash)) return;
+  const targets = one ? [one] : readdirSync(trash).map((n) => join(trash, n));
+  if (!targets.length) return;
+  const child = spawn('/bin/sh', ['-c', 'for d in "$@"; do /bin/chmod -R u+w "$d" 2>/dev/null; /bin/rm -rf "$d"; done', 'sh', ...targets], { stdio: 'ignore', detached: true });
+  child.on('error', () => undefined);
+  child.unref();
 }

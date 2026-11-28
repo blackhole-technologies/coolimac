@@ -10,6 +10,58 @@ enum Egress {
     private static let queue = DispatchQueue(label: "coolimac.egress", attributes: .concurrent)
     private(set) static var port: Int = 0
 
+    // Each trial is given a door of its own: its own port, and its own record of every name it asked for and
+    // whether that was while it was being installed or while it ran. The record is what lets where a program
+    // really connects be set against where the reading of its code said it would (src/reader/watch.ts judges it,
+    // asked through Guard). The shared door above stays for what is not a trial ("Write code", the checks).
+    private static let lock = NSLock()
+    private static var doors: [String: (listener: NWListener, port: Int)] = [:]
+    private static var records: [String: [[String: Any]]] = [:]
+    private static var running: Set<String> = []
+
+    /// A trial's own door: started on first asking, the same port afterwards. `key` is the trial's folder.
+    static func start(for key: String) throws -> Int {
+        lock.lock(); let have = doors[key]?.port; lock.unlock()
+        if let have { return have }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        params.allowLocalEndpointReuse = true
+        let l = try NWListener(using: params)
+        let ready = DispatchSemaphore(value: 0)
+        l.stateUpdateHandler = { state in
+            switch state {
+            case .ready, .failed, .cancelled: ready.signal()
+            default: break
+            }
+        }
+        l.newConnectionHandler = { client in handle(client, key) }
+        l.start(queue: queue)
+        _ = ready.wait(timeout: .now() + 5)
+        guard let p = l.port?.rawValue, p != 0 else { throw EngineError.message("The proxy could not start.") }
+        lock.lock(); doors[key] = (l, Int(p)); lock.unlock()
+        return Int(p)
+    }
+    /// Says whether a trial is being installed or is running now, so each name it asks for is recorded against that.
+    static func phase(_ key: String, running isRunning: Bool) { lock.lock(); if isRunning { running.insert(key) } else { running.remove(key) }; lock.unlock() }
+    /// Every name a trial's door was asked for, oldest first: host, ok, reason, phase.
+    static func asked(_ key: String) -> [[String: Any]] { lock.lock(); defer { lock.unlock() }; return records[key] ?? [] }
+    /// Closes one trial's door and forgets its record.
+    static func close(_ key: String) { lock.lock(); let d = doors.removeValue(forKey: key); records[key] = nil; running.remove(key); lock.unlock(); d?.listener.cancel() }
+    private static func note(_ key: String, _ host: String, _ reason: String?) {
+        guard !key.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        var list = records[key] ?? []
+        list.append(["host": host.lowercased(), "ok": reason == nil, "reason": reason ?? NSNull(), "phase": running.contains(key) ? "run" : "install"])
+        if list.count > 400 { list.removeFirst(list.count - 400) }
+        records[key] = list
+    }
+    /// The name in `host:port` or `[address]:port`, without the port.
+    private static func nameOnly(_ hostPort: String) -> String {
+        if hostPort.hasPrefix("["), let end = hostPort.firstIndex(of: "]") { return String(hostPort[hostPort.index(after: hostPort.startIndex)..<end]) }
+        if let colon = hostPort.lastIndex(of: ":"), Int(hostPort[hostPort.index(after: colon)...]) != nil { return String(hostPort[..<colon]) }
+        return hostPort
+    }
+
     /// Starts the proxy on 127.0.0.1 on a port the Mac chooses, and returns the port. Calling again returns the same port.
     static func start() throws -> Int {
         if port != 0 { return port }
@@ -33,7 +85,11 @@ enum Egress {
         return port
     }
 
-    static func stop() { listener?.cancel(); listener = nil; port = 0 }
+    static func stop() {
+        listener?.cancel(); listener = nil; port = 0
+        lock.lock(); let all = doors; doors = [:]; records = [:]; running = []; lock.unlock()
+        for d in all.values { d.listener.cancel() }
+    }
 
     // MARK: policy
 
@@ -120,21 +176,21 @@ enum Egress {
 
     // MARK: connections
 
-    private static func handle(_ client: NWConnection) {
+    private static func handle(_ client: NWConnection, _ key: String = "") {
         client.start(queue: queue)
-        readHead(client, Data())
+        readHead(client, Data(), key)
     }
 
-    private static func readHead(_ client: NWConnection, _ soFar: Data) {
+    private static func readHead(_ client: NWConnection, _ soFar: Data, _ key: String) {
         client.receive(minimumIncompleteLength: 1, maximumLength: 16384) { data, _, done, error in
             var head = soFar
             if let data { head.append(data) }
             if let end = head.range(of: Data("\r\n\r\n".utf8)) {
-                route(client, head: head, headEnd: end.upperBound)
+                route(client, head: head, headEnd: end.upperBound, key: key)
             } else if done || error != nil || head.count > 65536 {
                 client.cancel()
             } else {
-                readHead(client, head)
+                readHead(client, head, key)
             }
         }
     }
@@ -144,7 +200,7 @@ enum Egress {
         client.send(content: Data(body.utf8), completion: .contentProcessed { _ in client.cancel() })
     }
 
-    private static func route(_ client: NWConnection, head: Data, headEnd: Data.Index) {
+    private static func route(_ client: NWConnection, head: Data, headEnd: Data.Index, key: String) {
         guard let text = String(data: head[..<headEnd], encoding: .isoLatin1) else { client.cancel(); return }
         var lines = text.components(separatedBy: "\r\n")
         let parts = lines.removeFirst().split(separator: " ").map(String.init)
@@ -152,8 +208,9 @@ enum Egress {
         let rest = head[headEnd...]
         if parts[0].uppercased() == "CONNECT" {
             switch target(parts[1], defaultPort: 443) {
-            case .failure(let e): refuse(client, e.localizedDescription)
+            case .failure(let e): note(key, nameOnly(parts[1]), e.localizedDescription); refuse(client, e.localizedDescription)
             case .success(let (address, port)):
+                note(key, nameOnly(parts[1]), nil)
                 let upstream = open(address, port)
                 upstream.stateUpdateHandler = { state in
                     switch state {
@@ -172,8 +229,9 @@ enum Egress {
         // A plain http:// request sent through the proxy.
         guard let url = URL(string: parts[1]), url.scheme == "http", let host = url.host else { client.cancel(); return }
         switch target(url.port.map { "\(host):\($0)" } ?? host, defaultPort: 80) {
-        case .failure(let e): refuse(client, e.localizedDescription)
+        case .failure(let e): note(key, host, e.localizedDescription); refuse(client, e.localizedDescription)
         case .success(let (address, port)):
+            note(key, host, nil)
             let path = (url.path.isEmpty ? "/" : url.path) + (url.query.map { "?\($0)" } ?? "")
             let headers = lines.filter { !$0.isEmpty && !$0.lowercased().hasPrefix("proxy-") && !$0.lowercased().hasPrefix("connection:") }
             let request = "\(parts[0]) \(path) HTTP/1.1\r\n" + headers.joined(separator: "\r\n") + "\r\nconnection: close\r\n\r\n"

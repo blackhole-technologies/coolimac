@@ -10,6 +10,9 @@ struct Language: Identifiable, Hashable {
     let file: String
     let run: String
     let sample: String
+    /// For a language run in Docker: compiler's image for it (`compiler-<image>:latest`) and what is run before it.
+    var image: String? = nil
+    var setup: String? = nil
 }
 
 enum Languages {
@@ -43,7 +46,56 @@ enum Languages {
         check.waitUntilExit()
         return check.terminationStatus == 0
     }
-    static let available: [Language] = all.filter(usable)
+    /// The languages this Mac has no tool for, run in the images the owner's compiler project built for them, with
+    /// compiler's own commands (the same list as the web app's `src/dockerlang.ts`). Nothing is built or downloaded:
+    /// a language whose image is not on this Mac is not offered.
+    static let docker: [Language] = [
+        Language(id: "php", name: "PHP (in Docker)", tool: "docker", file: "main.php", run: "php main.php", sample: "<?php\necho \"Hello from PHP\\n\";", image: "php", setup: nil),
+        Language(id: "java", name: "Java (in Docker)", tool: "docker", file: "Main.java", run: "java -cp /tmp/out Main", sample: "public class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello from Java\");\n    }\n}", image: "jvm", setup: "javac -d /tmp/out Main.java"),
+        Language(id: "kotlin", name: "Kotlin (in Docker)", tool: "docker", file: "main.kt", run: "java -jar /tmp/main.jar", sample: "fun main() {\n    println(\"Hello from Kotlin\")\n}", image: "jvm", setup: "kotlinc main.kt -include-runtime -d /tmp/main.jar 2>&1 | grep -v '^warning'; test -f /tmp/main.jar"),
+        Language(id: "groovy", name: "Groovy (in Docker)", tool: "docker", file: "main.groovy", run: "groovy main.groovy", sample: "println \"Hello from Groovy\"", image: "jvm", setup: nil),
+        Language(id: "csharp", name: "C# (in Docker)", tool: "docker", file: "main.cs", run: "dotnet /tmp/out/cs.dll", sample: "using System;\n\nclass Program {\n    static void Main() {\n        Console.WriteLine(\"Hello from C#\");\n    }\n}", image: "dotnet", setup: "cp main.cs /opt/cs/ && cd /opt/cs && dotnet build -c Release -o /tmp/out --nologo -v q -clp:NoSummary 2>&1 | grep -v 'warning' ; test -f /tmp/out/cs.dll"),
+        Language(id: "lua", name: "Lua (in Docker)", tool: "docker", file: "main.lua", run: "lua5.4 main.lua", sample: "print(\"Hello from Lua\")", image: "poly", setup: nil),
+        Language(id: "haskell", name: "Haskell (in Docker)", tool: "docker", file: "main.hs", run: "/tmp/main", sample: "main :: IO ()\nmain = putStrLn \"Hello from Haskell\"", image: "poly", setup: "ghc -v0 -O0 -outputdir /tmp/hs -o /tmp/main main.hs"),
+        Language(id: "r", name: "R (in Docker)", tool: "docker", file: "main.R", run: "Rscript main.R", sample: "cat(\"Hello from R\\n\")", image: "poly", setup: nil),
+        Language(id: "pascal", name: "Pascal (in Docker)", tool: "docker", file: "main.pas", run: "/tmp/main", sample: "program Hello;\nbegin\n  writeln('Hello from Pascal');\nend.", image: "poly", setup: "fpc -v0 -o/tmp/main main.pas >/tmp/fpc.log 2>&1 || (cat /tmp/fpc.log; exit 1)"),
+        Language(id: "prolog", name: "Prolog (in Docker)", tool: "docker", file: "main.pl", run: "swipl -q main.pl", sample: ":- initialization(main).\nmain :- write('Hello from Prolog'), nl, halt.", image: "poly", setup: nil),
+        Language(id: "commonlisp", name: "Common Lisp (in Docker)", tool: "docker", file: "main.lisp", run: "sbcl --script main.lisp", sample: "(format t \"Hello from Common Lisp~%\")", image: "poly", setup: nil),
+        Language(id: "scheme", name: "Scheme (in Docker)", tool: "docker", file: "main.scm", run: "guile --no-auto-compile main.scm", sample: "(display \"Hello from Scheme\")\n(newline)", image: "poly", setup: nil),
+        Language(id: "racket", name: "Racket (in Docker)", tool: "docker", file: "main.rkt", run: "racket main.rkt", sample: "#lang racket\n(displayln \"Hello from Racket\")", image: "poly", setup: nil),
+        Language(id: "ocaml", name: "OCaml (in Docker)", tool: "docker", file: "main.ml", run: "ocaml main.ml", sample: "print_endline \"Hello from OCaml\"", image: "poly", setup: nil),
+        Language(id: "erlang", name: "Erlang (in Docker)", tool: "docker", file: "main.erl", run: "escript /tmp/main.escript", sample: "main(_) ->\n    io:format(\"Hello from Erlang~n\").", image: "poly", setup: "(grep -q '^-module' main.erl && sed '/^-module/d; /^-export/d' main.erl || cat main.erl) > /tmp/body.erl && (echo '#!/usr/bin/env escript'; echo '%%! -noshell'; cat /tmp/body.erl) > /tmp/main.escript"),
+        Language(id: "d", name: "D (in Docker)", tool: "docker", file: "main.d", run: "/tmp/main", sample: "import std.stdio;\n\nvoid main() {\n    writeln(\"Hello from D\");\n}", image: "poly", setup: "ldc2 -of=/tmp/main main.d"),
+        Language(id: "zig", name: "Zig (in Docker)", tool: "docker", file: "main.zig", run: "/tmp/main", sample: "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"Hello from Zig\\n\", .{});\n}", image: "poly", setup: "zig build-exe -O ReleaseSafe main.zig -femit-bin=/tmp/main"),
+        Language(id: "tcl", name: "Tcl (in Docker)", tool: "docker", file: "main.tcl", run: "tclsh main.tcl", sample: "puts \"Hello from Tcl\"", image: "poly", setup: nil),
+        Language(id: "raku", name: "Raku (in Docker)", tool: "docker", file: "main.raku", run: "raku main.raku", sample: "say \"Hello from Raku\";", image: "poly", setup: nil),
+        Language(id: "cobol", name: "COBOL (in Docker)", tool: "docker", file: "main.cob", run: "/tmp/main", sample: "IDENTIFICATION DIVISION.\nPROGRAM-ID. HELLO.\nPROCEDURE DIVISION.\n    DISPLAY \"Hello from COBOL\".\n    STOP RUN.", image: "poly", setup: "cobc -x -free -o /tmp/main main.cob 2>&1 || cobc -x -o /tmp/main main.cob"),
+        Language(id: "fortran", name: "Fortran (in Docker)", tool: "docker", file: "main.f90", run: "/tmp/main", sample: "program hello\n  print *, \"Hello from Fortran\"\nend program hello", image: "gcc", setup: "gfortran -ffree-form -o /tmp/main main.f90"),
+        Language(id: "julia", name: "Julia (in Docker)", tool: "docker", file: "main.jl", run: "julia main.jl", sample: "println(\"Hello from Julia\")", image: "julia", setup: nil),
+        Language(id: "dart", name: "Dart (in Docker)", tool: "docker", file: "main.dart", run: "dart run main.dart", sample: "void main() {\n  print('Hello from Dart');\n}", image: "dart", setup: nil),
+        Language(id: "crystal", name: "Crystal (in Docker)", tool: "docker", file: "main.cr", run: "crystal run main.cr", sample: "puts \"Hello from Crystal\"", image: "crystal", setup: nil),
+        Language(id: "powershell", name: "PowerShell (in Docker)", tool: "docker", file: "main.ps1", run: "pwsh -NoLogo -NoProfile -File main.ps1", sample: "Write-Output \"Hello from PowerShell\"", image: "powershell", setup: nil),
+        Language(id: "python2", name: "Python 2 (in Docker)", tool: "docker", file: "main.py", run: "python2 main.py", sample: "print \"Hello from Python 2\"", image: "python2", setup: nil),
+    ]
+    /// compiler's images that are on this Mac. Empty when Docker is not running.
+    static func compilerImages() -> Set<String> {
+        let r = Databases.docker(["images", "--format", "{{.Repository}}:{{.Tag}}"])
+        guard r.code == 0 else { return [] }
+        return Set(r.out.split(separator: "\n").map(String.init).filter { $0.range(of: "^compiler-[a-z0-9]+:latest$", options: .regularExpression) != nil }.map { String($0.dropFirst(9).dropLast(7)) })
+    }
+    /// The `docker run` arguments for one run of a language over a folder of code: no network, the code read-only
+    /// and copied into the image's own working folder, removed when it ends.
+    static func dockerArgs(_ l: Language, src: URL, name: String) -> [String] {
+        let command = "cp -R /code/. /root/ && " + (l.setup.map { "{ \($0); } && \(l.run)" } ?? l.run)
+        return ["run", "--rm", "--name", name, "--label", "coolimac=code", "--network", "none", "--memory", "\(min(Engine.memoryLimitMb, 2048))m", "--cpus", "2", "--pids-limit", "512",
+                "--entrypoint", "sh", "-v", "\(src.realPath.path):/code:ro", "-w", "/root", "compiler-\(l.image ?? ""):latest", "-c", command]
+    }
+    static let available: [Language] = {
+        let own = all.filter(usable)
+        guard ProcessInfo.processInfo.environment["COOLIMAC_DOCKER_LANGUAGES"] != "0" else { return own }
+        let here = compilerImages()
+        return own + docker.filter { l in here.contains(l.image ?? "") && !own.contains { $0.id == l.id } }
+    }()
 }
 
 extension Languages {
@@ -59,6 +111,10 @@ extension Languages {
         do {
             try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
             try l.sample.write(to: src.appendingPathComponent(l.file), atomically: true, encoding: .utf8)
+            if l.image != nil {
+                let r = Databases.docker(dockerArgs(l, src: src, name: "coolimac-code-" + String(id.suffix(16))))
+                return (r.out, r.code)
+            }
             let started = try Engine.runSealed(trial: trial, folder: src, tools: [l.tool], command: l.run) { text in lock.lock(); output += text; lock.unlock() }
             started.process.waitUntilExit()
             Thread.sleep(forTimeInterval: 0.3)
@@ -79,6 +135,7 @@ extension TrialStore {
         do {
             try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
             try code.write(to: src.appendingPathComponent(language.file), atomically: true, encoding: .utf8)
+            if language.image != nil { runCodeInDocker(language, id: id, src: src); return }
             let started = try Engine.runSealed(trial: trial, folder: src, tools: [language.tool], command: language.run) { [weak self] text in
                 Task { @MainActor in self?.codeOutput += text }
             }
@@ -109,7 +166,32 @@ extension TrialStore {
             Engine.removeFolder(of: id)
         }
     }
-    func stopCode() { if let p = codeProcess { Engine.stop(p) } }
+    /// The same, for a language this Mac has no tool for: in compiler's Docker image for it, with the same time limit.
+    private func runCodeInDocker(_ language: Language, id: String, src: URL) {
+        let name = "coolimac-code-" + String(id.suffix(16))
+        codeBusy = true
+        codeContainer = name
+        let limit = Engine.runSeconds
+        let args = Languages.dockerArgs(language, src: src, name: name)
+        Task.detached {
+            let timer = DispatchWorkItem { _ = Databases.docker(["rm", "-f", name]); Task { @MainActor in self.codeOutput += "\nIt was stopped: it ran longer than \(Int(limit / 60)) minutes, the most one run may take.\n" } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: timer)
+            let r = Databases.docker(args)
+            timer.cancel()
+            await MainActor.run {
+                self.codeOutput += r.out
+                self.codeBusy = false
+                self.codeContainer = nil
+                if r.code != 0 && !self.codeOutput.contains("It was stopped") { self.codeOutput += "\n[exit code \(r.code)]\n" }
+                if self.codeOutput.isEmpty { self.codeOutput = "(it printed nothing)" }
+            }
+            Engine.removeFolder(of: id)
+        }
+    }
+    func stopCode() {
+        if let p = codeProcess { Engine.stop(p) }
+        if let name = codeContainer { codeOutput += "\nStopped.\n"; Task.detached { _ = Databases.docker(["rm", "-f", name]) } }
+    }
 }
 
 /// The "Write code" window: one, brought to the front when asked for again.
@@ -139,7 +221,7 @@ struct CodeSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Write code and run it").font(.headline)
-            Text("It runs once on this Mac inside the same seal, with a time and memory limit, in a folder that is removed afterwards. The languages are the ones this Mac has.")
+            Text("It runs once on this Mac inside the same seal, with a time and memory limit, in a folder that is removed afterwards. The languages are the ones this Mac has; those marked \"in Docker\" run in the Docker images your compiler project built, with no network.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Picker("Language", selection: $language) {
@@ -148,7 +230,7 @@ struct CodeSheet: View {
                 .frame(width: 240).accessibilityIdentifier("code-language")
                 .onChange(of: language) { next in
                     // Changing the language swaps in its starter, unless the code has been changed from a starter.
-                    if let next, Languages.all.contains(where: { $0.sample == code }) { code = next.sample }
+                    if let next, (Languages.all + Languages.docker).contains(where: { $0.sample == code }) { code = next.sample }
                 }
                 Spacer()
                 if store.codeBusy { Button("Stop") { store.stopCode() } }

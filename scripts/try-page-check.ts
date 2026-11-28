@@ -25,7 +25,7 @@ await page.fill('#auth input[name=password]', password);
 await page.click('#auth button');
 await page.waitForSelector('#try input[name=url]');
 const content = (await page.textContent('.content'))!;
-check(content.includes('It runs directly on this Mac, sealed by macOS') && content.includes('No Docker and no Linux machine'), 'the first page after signing in is Try a repo, and it says how repos run');
+check(content.includes('It runs directly on this Mac, sealed by macOS') && content.includes('Docker is used only for a Postgres or MySQL database'), 'the first page after signing in is Try a repo, and it says how repos run');
 const menu = (await page.textContent('.sidebar'))!;
 check(menu.includes('Coolimac') && menu.includes('Try a repo') && !menu.includes('Servers') && !menu.includes('Deployments') && !menu.includes('Projects'), `the menu leaves out the Docker-only screens (${menu.replace(/\s+/g, ' ').trim().slice(0, 90)})`);
 await page.screenshot({ path: `${out}10-coolimac-try.png` });

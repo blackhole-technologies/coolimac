@@ -49,7 +49,7 @@ try {
   await page.fill('#auth input[name=password]', 'a-proof-password');
   await page.click('#auth button');
   await page.waitForSelector('#try input[name=url]');
-  check((await page.textContent('.content'))!.includes('No Docker and no Linux machine'), 'after creating the account the first page is Try a repo');
+  check((await page.textContent('.content'))!.includes('Docker is used only for a Postgres or MySQL database'), 'after creating the account the first page is Try a repo');
   await shot('01-try-a-repo-empty');
 
   const row = (name: string) => page.locator('tr', { hasText: `examples/${name}` });

@@ -362,7 +362,8 @@ export interface Trial extends Row {
   why: string | null;
   /** ready: a tool that is installed and waiting to be typed to. */
   /** asleep: it ran, nobody used it for a while, and its program was stopped to free memory; its files are kept. */
-  state: 'building' | 'running' | 'ready' | 'exited' | 'failed' | 'cannot' | 'asleep';
+  /** held: the reading of its code said to stop; nothing more is run until the person says to go on. */
+  state: 'building' | 'running' | 'ready' | 'exited' | 'failed' | 'cannot' | 'asleep' | 'held';
   /** What it is and what it needs, kept so its terminal can be opened later. */
   stack?: string | null;
   /** tab: run in the browser tab (nothing installed into it, none of its code started on the Mac). */
@@ -383,6 +384,10 @@ export interface Trial extends Row {
   pinned?: string | null;
   /** How it is being run, kept for its record. */
   plan?: unknown;
+  /** What the reading of its code found before it ran (reader/index.ts: Card), and where it has connected since. */
+  reading?: unknown;
+  /** The ways of running it that were tried when it did not start (repair.ts: Attempt[]). */
+  attempts?: unknown;
   started_at?: number;
   /** Online on this Mac: kept running (started with the app, restarted if it stops, never put to sleep) and reached at `address` through Coolimac. */
   online?: boolean;

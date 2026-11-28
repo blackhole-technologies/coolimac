@@ -52,6 +52,9 @@ enum EngineError: LocalizedError {
 struct Engine {
     /// Each trial has a folder of its own here: its files in `src`, plus its output and its seal.
     static var trialsRoot: URL {
+        // A check names a data folder of its own (COOLIMAC_DATA), so that starting the app for a check never touches
+        // the person's own repositories: the app clears its trials folder each time it starts.
+        if let named = ProcessInfo.processInfo.environment["COOLIMAC_DATA"], !named.isEmpty { return URL(fileURLWithPath: named, isDirectory: true).appendingPathComponent("trials", isDirectory: true) }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Coolimac/trials", isDirectory: true)
     }
@@ -80,12 +83,15 @@ struct Engine {
         return Facts(branch: ref.branch ?? branch, licence: licence, description: json["description"] as? String)
     }
 
-    /// Downloads the repository's files at one branch into `<trial>/src`. Nothing in them is run.
-    static func download(_ ref: RepoRef, branch: String, into trial: URL) async throws {
+    /// Downloads the repository's files at one branch (or at one commit) into `<trial>/src`. Nothing in them is run.
+    /// Gives the version (commit) that was downloaded, read from the archive itself, or nil when it does not say.
+    @discardableResult
+    static func download(_ ref: RepoRef, branch: String, commit: String? = nil, into trial: URL) async throws -> String? {
         let src = trial.appendingPathComponent("src", isDirectory: true)
         try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
         let encoded = branch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? branch
-        let url = URL(string: "\(githubDownloads)/\(ref.owner)/\(ref.repo)/tar.gz/refs/heads/\(encoded)")!
+        let at = commit.map { $0.range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil ? $0 : "refs/heads/\(encoded)" } ?? "refs/heads/\(encoded)"
+        let url = URL(string: "\(githubDownloads)/\(ref.owner)/\(ref.repo)/tar.gz/\(at)")!
         let (file, response) = try await URLSession.shared.download(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw EngineError.message("GitHub would not give the download for that branch.") }
         // bsdtar refuses absolute paths and `..` unless told otherwise.
@@ -95,6 +101,16 @@ struct Engine {
         try tar.run()
         tar.waitUntilExit()
         guard tar.terminationStatus == 0 else { throw EngineError.message("The download could not be unpacked.") }
+        // GitHub writes the commit into the archive's first header (`comment=<commit>`).
+        let head = Process(); let out = Pipe()
+        head.executableURL = URL(fileURLWithPath: "/bin/sh")
+        head.arguments = ["-c", "gunzip -c \"$0\" 2>/dev/null | head -c 4096", file.path]
+        head.standardOutput = out; head.standardError = FileHandle.nullDevice
+        guard (try? head.run()) != nil else { return nil }
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        head.waitUntilExit()
+        guard let r = text.range(of: "comment=[0-9a-f]{40}", options: .regularExpression) else { return nil }
+        return String(text[r].dropFirst(8))
     }
 
     // MARK: the programs on this Mac a repository may need
@@ -173,7 +189,7 @@ struct Engine {
     /// does). Node and Python programs are made to listen on this Mac only by `loopbackHooks`; for any other
     /// program `listening` reports when it listens more widely, and the trial says so.
     /// Later rules win over earlier ones. The same text as src/native.ts writes.
-    static func sealProfile(trial: URL, proxyPort: Int, readable: [String], writable: [String] = []) -> String {
+    static func sealProfile(trial: URL, proxyPort: Int, readable: [String], writable: [String] = [], localPorts: [Int] = []) -> String {
         let quoted: (String) -> String = { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
         // A program walks down from the top of the disk to find itself, so it must be able to see that each folder
         // on the way exists (their names only, never what is in them).
@@ -182,7 +198,7 @@ struct Engine {
             var p = URL(fileURLWithPath: start).deletingLastPathComponent()
             while p.path != "/" && !p.path.isEmpty { if !ancestors.contains(p.path) { ancestors.append(p.path) }; p = p.deletingLastPathComponent() }
         }
-        return [
+        return ([
             "(version 1)",
             "(allow default)",
             "(deny file-read* (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/private/var/tmp\") (subpath \"/Library/Keychains\") (subpath \"/private/var/db/dslocal\"))",
@@ -190,6 +206,7 @@ struct Engine {
             "(allow file-read* (subpath \(quoted(trial.path)))\((readable + writable).map { " (subpath \(quoted($0)))" }.joined()))",
             "(deny file-write* (subpath \"/\"))",
             "(allow file-write* (subpath \(quoted(trial.path)))\(writable.map { " (subpath \(quoted($0)))" }.joined()) (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))",
+            "(deny file-write* (literal \(quoted(trial.path + "/output.log"))) (literal \(quoted(trial.path + "/seal.sb"))) (literal \(quoted(trial.path + "/src"))) (literal \(quoted(trial.path + "/hooks"))) (subpath \(quoted(trial.path + "/hooks"))))",
             "(deny mach-lookup)",
             "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\") (global-name \"com.apple.system.notification_center\") (global-name \"com.apple.logd\") (global-name \"com.apple.system.logger\") (global-name \"com.apple.diagnosticd\") (global-name \"com.apple.trustd\") (global-name \"com.apple.trustd.agent\"))",
             "(deny appleevent-send)",
@@ -197,8 +214,10 @@ struct Engine {
             "(deny process-info* (target others))",
             "(deny network-outbound)",
             "(allow network-outbound (remote ip \"localhost:\(proxyPort)\"))",
-            "",
-        ].joined(separator: "\n")
+        ]
+        // A database of its own in Docker: the one port it listens on, on this Mac.
+        + localPorts.map { "(allow network-outbound (remote ip \"localhost:\($0)\"))" }
+        + [""]).joined(separator: "\n")
     }
 
     /// Everything a sealed program is given: where its tools are, a home and caches of its own inside its folder,
@@ -229,7 +248,7 @@ struct Engine {
     /// Two small files written into a trial's folder that make Node and Python programs listen on this Mac only
     /// (127.0.0.1) when they ask for every address. They are the app's own; nothing of the repository.
     private static let nodeHook = """
-    import net from 'node:net';
+    const net = require('net');
     const wide = (h) => h === undefined || h === null || h === '' || h === '0.0.0.0' || h === '::' || h === '::0';
     const listen = net.Server.prototype.listen;
     net.Server.prototype.listen = function (...args) {
@@ -258,10 +277,10 @@ struct Engine {
     private static func loopbackHooks(_ real: URL) throws -> [String: String] {
         let dir = real.appendingPathComponent("hooks")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try nodeHook.write(to: dir.appendingPathComponent("loopback.mjs"), atomically: true, encoding: .utf8)
+        try nodeHook.write(to: dir.appendingPathComponent("loopback.cjs"), atomically: true, encoding: .utf8)
         try pythonHook.write(to: dir.appendingPathComponent("sitecustomize.py"), atomically: true, encoding: .utf8)
         // As a file address, so a space in the folder's name ("Application Support") does not split the setting in two.
-        return ["NODE_OPTIONS": "--import=\(dir.appendingPathComponent("loopback.mjs").absoluteString)", "PYTHONPATH": dir.path]
+        return ["NODE_OPTIONS": "--require \"\(dir.appendingPathComponent("loopback.cjs").path)\"", "PYTHONPATH": dir.path]
     }
 
     static func freePort() -> Int {
@@ -335,6 +354,13 @@ struct Engine {
         return minutes >= 0 ? minutes * 60 : 20 * 60
     }
 
+    /// Tools Coolimac fetches for projects that need one this Mac does not have (Trunk), kept once for every trial.
+    static var toolsStore: URL {
+        let d = trialsRoot.deletingLastPathComponent().appendingPathComponent("tools", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d.realPath
+    }
+
     /// The Pythons `uv` has fetched for projects that need one this Mac does not have, shared by every trial.
     static var pythonStore: URL {
         let d = trialsRoot.deletingLastPathComponent().appendingPathComponent("pythons", isDirectory: true)
@@ -342,13 +368,22 @@ struct Engine {
         return d.realPath
     }
 
-    private static func prepare(trial: URL, tools: [String], tab: Bool = false) throws -> (real: URL, profile: URL, proxy: Int) {
-        let proxy = try Egress.start()
+    /// The folders GitTube's desktop-web needs read (its own, and the packages beside it), when a command uses it.
+    static func helperFolders(_ command: String) -> [String] {
+        guard command.contains("$COOLIMAC_DESKTOP_WEB"), let helper = Detect.desktopWeb else { return [] }
+        let own = URL(fileURLWithPath: helper).deletingLastPathComponent().deletingLastPathComponent()
+        let beside = own.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("node_modules")
+        return [own.realPath.path] + (FileManager.default.fileExists(atPath: beside.path) ? [beside.realPath.path] : [])
+    }
+
+    private static func prepare(trial: URL, tools: [String], tab: Bool = false, command: String = "") throws -> (real: URL, profile: URL, proxy: Int) {
         let real = trial.realPath
+        // This trial's own door on the proxy, with its own record of what it asks for.
+        let proxy = try Egress.start(for: real.path)
         for d in ["home", "tmp", "cache"] { try FileManager.default.createDirectory(at: real.appendingPathComponent(d), withIntermediateDirectories: true) }
         let profile = real.appendingPathComponent("seal.sb")
         // uv fetches the Python a project needs once, into a folder every trial shares.
-        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools) + (tab ? [tabFolder.path] : []), writable: (tab ? [tabStore.path] : []) + (tools.contains("uv") ? [pythonStore.path] : [])).write(to: profile, atomically: true, encoding: .utf8)
+        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools) + (tab ? [tabFolder.path] : []) + helperFolders(command) + [toolsStore.path] + (tools.contains("uv") ? [pythonStore.path] : []), writable: (tab ? [tabStore.path] : []), localPorts: Databases.served(real).map { [$0.port] } ?? []).write(to: profile, atomically: true, encoding: .utf8)
         return (real, profile, proxy)
     }
 
@@ -362,21 +397,38 @@ struct Engine {
     /// Starts a shell command inside the seal, in the project's folder. Its output is appended to `<trial>/output.log`
     /// and handed to `onOutput`. perl gives it a session of its own, so stopping it stops everything it started.
     static func runSealed(trial: URL, folder: URL, tools: [String], command: String, tab: Bool = false, onOutput: @escaping (String) -> Void) throws -> Started {
-        let (real, profile, proxy) = try prepare(trial: trial, tools: tools, tab: tab)
+        let (real, profile, proxy) = try prepare(trial: trial, tools: tools, tab: tab, command: command)
         let src = try projectFolder(real, folder)
         let port = freePort()
         let log = real.appendingPathComponent("output.log")
         if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        process.arguments = ["-e", "use POSIX; POSIX::setsid(); exec @ARGV or die $!;", "/usr/bin/sandbox-exec", "-f", profile.path, "/bin/sh", "-c", command]
+        // What the command needs from the stores every trial shares is fetched first, by a command of the app's
+        // own, in a seal of its own that may write to the stores; the repository's command can only read them, so
+        // no repository can change a tool a later one will run (found by the audit of 28 November 2026). Both
+        // run one after the other in the same session, so stopping it stops whichever is running.
+        if let need = Detect.storeFetch(command) {
+            let fetchProfile = real.appendingPathComponent("seal-fetch.sb")
+            try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools), writable: [toolsStore.path, pythonStore.path]).write(to: fetchProfile, atomically: true, encoding: .utf8)
+            let home = real.appendingPathComponent("fetch-" + UUID().uuidString.lowercased(), isDirectory: true)
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            let script = "if [ -n \"$3\" ]; then HOME=\"$2\" UV_PYTHON_INSTALL_DIR=\"$5\" /usr/bin/sandbox-exec -f \"$1\" /bin/sh -c \"$3\"; fi; if [ -n \"$4\" ]; then (cd \"$2\" && HOME=\"$2\" UV_PYTHON_INSTALL_DIR=\"$5\" /usr/bin/sandbox-exec -f \"$1\" /bin/sh -c \"$4\"); fi; exec /usr/bin/sandbox-exec -f \"$6\" /bin/sh -c \"$7\""
+            process.arguments = ["-e", "use POSIX; POSIX::setsid(); exec @ARGV or die $!;", "/bin/sh", "-c", script, "sh", fetchProfile.path, home.path, need.tools ?? "", need.python ?? "", pythonStore.path, profile.path, command]
+        } else {
+            process.arguments = ["-e", "use POSIX; POSIX::setsid(); exec @ARGV or die $!;", "/usr/bin/sandbox-exec", "-f", profile.path, "/bin/sh", "-c", command]
+        }
         process.currentDirectoryURL = src
         var environment = sealedEnv(trial: real, tools: tools, port: port, proxy: proxy).merging(try loopbackHooks(real)) { $1 }
         if tools.contains("uv") { environment["UV_PYTHON_INSTALL_DIR"] = pythonStore.path }
+        environment["COOLIMAC_TOOLS_STORE"] = toolsStore.path
+        if command.contains("$COOLIMAC_DESKTOP_WEB"), let helper = Detect.desktopWeb { environment["COOLIMAC_DESKTOP_WEB"] = helper }
         // A database of its own (compiler's SQLite pen database): a file in the trial's folder that the program
         // is told about the way compiler tells a pen, once the person has given the repository one.
         let db = real.appendingPathComponent("data/app.db")
         if FileManager.default.fileExists(atPath: db.path) { environment["DATABASE_URL"] = "file:\(db.path)"; environment["SQLITE_PATH"] = db.path }
+        // Or a Postgres or MySQL of its own, in Docker beside it.
+        if let served = Databases.served(real) { environment.merge(served.env) { $1 } }
         if tab { environment["COOLIMAC_TAB_SERVER"] = tabFolder.appendingPathComponent("server.mjs").path; environment["COOLIMAC_TAB_STORE"] = tabStore.path }
         process.environment = environment
         let pipe = Pipe()
@@ -459,6 +511,22 @@ struct Engine {
         guard !trialID.isEmpty, trialID.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return }
         let dir = trialsRoot.appendingPathComponent(trialID, isDirectory: true)
         guard dir.deletingLastPathComponent().standardizedFileURL.path == trialsRoot.standardizedFileURL.path else { return }
+        // Its own door on the proxy is closed with it.
+        Egress.close(dir.realPath.path)
+        // A built Rust or Node project is gigabytes: deleting it where it stood froze the window (and, in the web
+        // app, the whole app). So it is moved aside at once and deleted off to the side.
+        let trash = trialsRoot.deletingLastPathComponent().appendingPathComponent("trash", isDirectory: true)
+        try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        let aside = trash.appendingPathComponent("\(trialID)-\(UUID().uuidString.lowercased())", isDirectory: true)
+        if (try? FileManager.default.moveItem(at: dir, to: aside)) != nil { DispatchQueue.global(qos: .utility).async { delete(aside) }; return }
+        delete(dir)
+    }
+    /// Deletes everything a closed run of the app had moved aside and not finished deleting.
+    static func emptyTrash() {
+        let trash = trialsRoot.deletingLastPathComponent().appendingPathComponent("trash", isDirectory: true)
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: trash.path)) ?? [] { delete(trash.appendingPathComponent(name, isDirectory: true)) }
+    }
+    private static func delete(_ dir: URL) {
         // Some tools leave folders nobody may write to (Go's package cache), which cannot be deleted as they are:
         // every folder inside is made writable first.
         if let walk = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: []) {

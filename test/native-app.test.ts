@@ -10,6 +10,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detect } from '../src/detect.ts';
 import { sealProfile, toolFolders } from '../src/native.ts';
+// The tests decide the same on every Mac: GitTube's desktop-web is taken as not being there.
+process.env.COOLIMAC_DESKTOP_WEB = '';
 
 const app = fileURLToPath(new URL('../native/.build/release/Coolimac', import.meta.url));
 const built = existsSync(app);
@@ -42,6 +44,14 @@ const CASES: Record<string, Record<string, string>> = {
   'node: a Tauri desktop app': { 'package.json': JSON.stringify({ name: 'x', scripts: { dev: 'pnpm tauri dev', build: 'vite build' }, devDependencies: { vite: '^6', '@tauri-apps/cli': '^2' } }) },
   'php: a Laravel app with a package.json for its assets': { 'artisan': '#!/usr/bin/env php\n', 'composer.json': '{}', 'package.json': pkg({ scripts: { dev: 'vite', build: 'vite build' }, devDependencies: { vite: '^6' } }) },
   'ruby: a Rails app with a package.json for its assets': { 'Gemfile': "source 'https://rubygems.org'\ngem 'rails'\n", 'config.ru': 'run Rails.application\n', 'package.json': pkg({ scripts: { build: 'webpack' } }) },
+  'node: an old webpack 3 project gets an older Node': { 'package.json': JSON.stringify({ name: 'old', scripts: { start: 'webpack-dev-server -w' }, dependencies: { webpack: '^3.3.0', 'webpack-dev-server': '^2.5.1' } }) },
+  'node: a project that names Node 14 gets the oldest for this Mac': { 'package.json': JSON.stringify({ name: 'named', scripts: { start: 'node server.js' } }), '.nvmrc': 'v14.17.0\n', 'server.js': '' },
+  'node: engines with an upper limit': { 'package.json': JSON.stringify({ name: 'capped', scripts: { start: 'node server.js' }, engines: { node: '>=14 <19' } }), 'server.js': '' },
+  'node: engines with only a lower limit keeps this Mac\'s Node': { 'package.json': JSON.stringify({ name: 'open', scripts: { start: 'node server.js' }, engines: { node: '>=14' }, dependencies: { webpack: '^5.0.0' } }), 'server.js': '' },
+  'rust: pins a Rust this Mac lacks, says an older one is enough': { 'Cargo.toml': '[package]\nname = "pinned"\nversion = "0.1.0"\nrust-version = "1.95"\n', 'rust-toolchain.toml': '[toolchain]\nchannel = "1.100.0"\n', 'src/main.rs': 'fn main() {}\n' },
+  'rust: pins a Rust and says nothing more': { 'Cargo.toml': '[package]\nname = "strict"\nversion = "0.1.0"\n', 'rust-toolchain.toml': '[toolchain]\nchannel = "1.100.0"\n', 'src/main.rs': 'fn main() {}\n' },
+  'rust: a desktop app with a browser build made by Trunk': { 'Cargo.toml': '[workspace]\nmembers = ["apps/sheet", "apps/sheet-web"]\n', 'apps/sheet/Cargo.toml': '[package]\nname = "sheet"\nversion = "0.1.0"\n\n[dependencies]\neframe = "0.29"\n', 'apps/sheet/src/main.rs': 'fn main() {}\n', 'apps/sheet-web/Cargo.toml': '[package]\nname = "sheet-web"\nversion = "0.1.0"\n\n[dependencies]\neframe = "0.29"\n', 'apps/sheet-web/src/main.rs': 'fn main() {}\n', 'apps/sheet-web/index.html': '<html><head><link data-trunk rel="rust" /></head></html>\n', 'apps/sheet-web/Trunk.toml': '[build]\ndist = "../../dist/web"\n' },
+  'rust: an eframe desktop app, with no desktop-web on this Mac': { 'Cargo.toml': '[package]\nname = "sheet"\nversion = "0.1.0"\n\n[dependencies]\neframe = "0.29"\n', 'src/main.rs': 'fn main() {}\n' },
   'node: names its package tool': { 'package.json': JSON.stringify({ name: 'x', packageManager: 'bun@1.2.0', scripts: { dev: 'vite' }, devDependencies: { vite: '^6', tailwindcss: '^4' } }) },
   'node: a workspace written the workspace: way': { 'package.json': JSON.stringify({ name: 'x', scripts: { dev: 'node server.js' }, dependencies: { '@x/core': 'workspace:^' } }) },
   'node: yarn.lock': { 'package.json': pkg({ scripts: { start: 'yarn --cwd ./app start' } }), 'yarn.lock': '' },
@@ -131,6 +141,7 @@ HTTPServer(('0.0.0.0', int(os.environ['PORT'])), H).serve_forever()
   go: `package main
 
 import (
+
 	"fmt"
 	"net/http"
 	"os"

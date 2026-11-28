@@ -7,18 +7,20 @@
 // This file asks GitHub's interface for the default branch and the licence, then downloads the files. Nothing of
 // the repository is run outside the seal.
 import type { Server as HttpServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, sep } from 'node:path';
 import { ctx } from './context.ts';
 import { HttpError } from './teams.ts';
 import { detect, type NoPlan, type RunPlan } from './detect.ts';
+import { dockerLanguages, runInDocker } from './dockerlang.ts';
 import { recordDatabase, recordEdit, recordOutcome, recordStartWith, versionOf, workingVersion, type RunVersion } from './records.ts';
-import { answers, pageHost, archive, download, githubApi, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
+import { answers, pageHost, archive, download, githubApi, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun, emptyTrash } from './native.ts';
 import { stopEgress } from './egress.ts';
 import { spawnSync } from 'node:child_process';
 import { asksClaude, findVideos, forThisMac, remember } from './catalog.ts';
 import type { Trial } from './types.ts';
+import { guarded, type Hooks } from './guard.ts';
 
 // ---------- the address
 
@@ -170,7 +172,20 @@ async function run(first: Trial, ref: RepoRef): Promise<void> {
   if (recorded) {
     // What was changed to make it run is put back: the files changed here, and its database.
     for (const e of recorded.edits) { try { writeFileSync(trialFile(trial.team_id, trial.uuid, e.path, false), e.content); } catch { /* a path that no longer fits this version is left out */ } }
-    if (recorded.database) { mkdirSync(join(dir, 'data'), { recursive: true }); if (!existsSync(join(dir, 'data', 'app.db'))) writeFileSync(join(dir, 'data', 'app.db'), ''); }
+    if (recorded.database) {
+      mkdirSync(join(dir, 'data'), { recursive: true });
+      const kind = recorded.database_kind ?? 'sqlite';
+      if (kind === 'sqlite') { if (!existsSync(join(dir, 'data', 'app.db'))) writeFileSync(join(dir, 'data', 'app.db'), ''); }
+      else {
+        // A Postgres or MySQL is started again in Docker; it starts empty, with the repository's seed.
+        setTrial(trial.id, { note: `Starting its ${kind === 'postgres' ? 'Postgres' : 'MySQL'} database in Docker, as its record says.` });
+        try {
+          const s = startServed(trial.uuid, kind);
+          writeFileSync(servedFile(trial.uuid), JSON.stringify(s), { mode: 0o600 });
+          if (existsSync(join(project, 'db', 'seed.sql'))) queryServed(trial.team_id, trial.uuid, readFileSync(join(project, 'db', 'seed.sql'), 'utf8'));
+        } catch (e) { appendFileSync(join(dir, 'output.log'), `[its record says it had a ${kind} database, which could not be started: ${e instanceof Error ? e.message : String(e)}]\n`); }
+      }
+    }
   }
   // Videos its README points to, and videos YouTube's own search finds that are about it, looked up while it is
   // being set up. (With a stand-in for GitHub, in the tests, YouTube is not asked.)
@@ -186,26 +201,26 @@ async function run(first: Trial, ref: RepoRef): Promise<void> {
   }
   setTrial(trial.id, { plan, why: plan.why, stack: plan.stack, kind: plan.kind, tools: plan.tools, hint: plan.hint, pack: plan.stack === 'page' ? 'static' : 'railpack' });
 
-  if (plan.kind === 'page' && !plan.install) return serve(trial, project, plan);
+  // From here the guard takes it (guard.ts): its code is read before any of it runs, where it connects is watched,
+  // and a run that fails is repaired where it can be.
+  return guarded({ trial, dir, project, plan }, HOOKS);
+}
 
-  // A server and a project run in the browser tab are both something that answers on a port; the second is the
-  // app's own small server handing the repository's files to the browser.
-  const serves = plan.kind === 'server' || plan.kind === 'tab';
-  setTrial(trial.id, { note: plan.kind === 'tab' ? 'Preparing it for the browser tab. Nothing is installed into it.' : serves ? 'Installing and starting, sealed by macOS.' : 'Installing, sealed by macOS.' });
-  const started = await startProgram(dir, plan, serves ? 'run' : 'install', project);
-  live.set(trial.id, { run: started });
+/** What the guard is lent: this file's own ways of changing a trial, waiting for a program and bringing one up. */
+const HOOKS: Hooks = {
+  set: setTrial, get: (id) => ctx().store.get('trials', id), finished, bringUp, serve,
+  track: (id, run) => { if (run) live.set(id, { run }); else live.delete(id); },
+};
 
-  if (!serves) {
-    const code = await finished(trial.id, started, 1800);
-    live.delete(trial.id);
-    if (code === null) return;
-    if (code !== 0) { setTrial(trial.id, { state: 'failed', note: code === 'timeout' ? 'Installing took more than thirty minutes and was stopped.' : `Installing failed (exit code ${code}). The last thing it printed: ${lastLines(started.log)}` }); return; }
-    if (plan.kind === 'page') return serve(trial, project, plan);
-    setTrial(trial.id, { state: 'ready', note: plan.hint ? `Installed. Open its terminal and try: ${plan.hint}` : 'Installed. Open its terminal to use it.' });
-    return;
-  }
-
-  await bringUp(trial, started, plan.kind);
+/** Goes on with a trial the reading of its code had stopped: the person has seen why and said to run it. It still runs inside the seal. */
+export async function goOn(teamId: number, uuid: string): Promise<Trial> {
+  const trial = owned(teamId, uuid);
+  if (trial.state !== 'held') throw new HttpError(409, 'It is not waiting for you to decide.');
+  const plan = trial.plan as RunPlan | undefined;
+  if (!plan || !existsSync(join(nativeDir(trial.uuid), 'src'))) throw new HttpError(410, 'Its files are no longer there. Remove it and try it again.');
+  setTrial(trial.id, { state: 'building', note: 'Going on, as you said. It still runs inside the seal.' });
+  void guarded({ trial, dir: nativeDir(trial.uuid), project: projectOf(trial), plan, approved: true }, HOOKS).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
+  return ctx().store.get('trials', trial.id)!;
 }
 
 /** Waits for a started program to answer, and records how that went. */
@@ -320,6 +335,7 @@ function freeAddress(teamId: number, name: string): string {
  */
 export async function putOnline(teamId: number, uuid: string, address?: string): Promise<Trial> {
   const trial = owned(teamId, uuid);
+  notHeld(trial);
   if (trial.kind !== 'server' && trial.kind !== 'tab') throw new HttpError(409, 'Only something that opens a page can be put online.');
   if (trial.state === 'building' || trial.state === 'cannot') throw new HttpError(409, 'It is not ready to be put online.');
   const wanted = (address ?? '').trim().toLowerCase() || freeAddress(teamId, trial.repo.split('/')[1] ?? 'app');
@@ -362,6 +378,7 @@ export const runSeconds = (): number => { const n = Number(process.env.COOLIMAC_
  */
 export async function runOnce(teamId: number, uuid: string, command: string): Promise<{ output: string; code: number | null; stopped: string | null }> {
   const trial = owned(teamId, uuid);
+  notHeld(trial);
   if (!command.trim() || command.length > 2000) throw new HttpError(422, 'Give one command to run.');
   if (!trial.stack || trial.stack === 'page' || trial.state === 'building' || trial.state === 'cannot') throw new HttpError(409, 'There is nothing to run a command in.');
   const dir = nativeDir(trial.uuid);
@@ -390,32 +407,92 @@ async function limited(dir: string, plan: RunPlan, project?: string): Promise<{ 
 
 // ---------- a database of its own (compiler's pen databases, the one that needs no server: SQLite)
 
-/** Whether a trial has been given a database. */
-export const hasDatabase = (uuid: string): boolean => existsSync(join(nativeDir(uuid), 'data', 'app.db'));
+export type DatabaseKind = 'sqlite' | 'postgres' | 'mysql';
+interface Served { kind: 'postgres' | 'mysql'; container: string; port: number; password: string; env: Record<string, string> }
+const servedFile = (uuid: string): string => join(nativeDir(uuid), 'data', 'database.json');
+const served = (uuid: string): Served | null => { try { return JSON.parse(readFileSync(servedFile(uuid), 'utf8')) as Served; } catch { return null; } };
+/** Which database a trial has been given, or null. */
+export const databaseOf = (uuid: string): DatabaseKind | null => { try { return served(uuid)?.kind ?? (existsSync(join(nativeDir(uuid), 'data', 'app.db')) ? 'sqlite' : null); } catch { return null; } };
+export const hasDatabase = (uuid: string): boolean => databaseOf(uuid) !== null;
+
+const docker = (args: string[], input?: string): { code: number; out: string; err: string } => {
+  const r = spawnSync('docker', args, { encoding: 'utf8', input, timeout: 300000, env: { ...process.env, PATH: `${process.env.PATH ?? ''}:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin` } });
+  return { code: r.status ?? 1, out: (r.stdout ?? '').trim(), err: (r.stderr ?? String(r.error ?? '')).trim() };
+};
+/** Stops and deletes a trial's database container, and what is in it. */
+function dropServed(uuid: string): void {
+  const s = served(uuid);
+  if (s && /^coolimac-db-[a-z0-9]+$/.test(s.container)) docker(['rm', '-f', '-v', s.container]);
+}
 /**
- * Gives a tried repository a SQLite database: a file in its own folder, which its program is told about through
- * DATABASE_URL and SQLITE_PATH from its next start. A `db/seed.sql` in the repository is run into it once, as
- * compiler does. A running program is started again so that it sees it. Taking it away deletes the file.
+ * Starts a Postgres or MySQL of a trial's own in Docker (compiler's pen databases; Docker was allowed for these by
+ * the owner on 28 November 2026). It listens on this Mac only, on a port the Mac chooses; it has one database and
+ * one user, both called `pen`, with a password made for it.
  */
-export async function setDatabase(teamId: number, uuid: string, on: boolean): Promise<{ database: boolean; seeded: boolean }> {
+function startServed(uuid: string, kind: 'postgres' | 'mysql'): Served {
+  if (docker(['version', '--format', '{{.Server.Version}}']).code !== 0) throw new HttpError(503, 'Docker is not running on this Mac, and a Postgres or MySQL database needs it. Start Docker, or use SQLite, which needs nothing.');
+  const container = `coolimac-db-${uuid.slice(0, 16)}`;
+  const password = randomUUID().replace(/-/g, '');
+  docker(['rm', '-f', '-v', container]);
+  const run = kind === 'postgres'
+    ? ['run', '-d', '--name', container, '--label', 'coolimac=database', '-e', 'POSTGRES_USER=pen', '-e', `POSTGRES_PASSWORD=${password}`, '-e', 'POSTGRES_DB=pen', '-p', '127.0.0.1::5432', '--memory', '512m', 'postgres:17-alpine']
+    : ['run', '-d', '--name', container, '--label', 'coolimac=database', '-e', 'MYSQL_DATABASE=pen', '-e', 'MYSQL_USER=pen', '-e', `MYSQL_PASSWORD=${password}`, '-e', `MYSQL_ROOT_PASSWORD=${password}`, '-p', '127.0.0.1::3306', '--memory', '1g', 'mysql:8'];
+  const started = docker(run);
+  if (started.code !== 0) throw new HttpError(502, `Docker could not start the database: ${started.err.split('\n').pop()}`);
+  const port = Number(/:(\d+)\s*$/m.exec(docker(['port', container, kind === 'postgres' ? '5432/tcp' : '3306/tcp']).out)?.[1] ?? 0);
+  if (!port) { docker(['rm', '-f', '-v', container]); throw new HttpError(502, 'The database started, but its port could not be read.'); }
+  // It is ready when its own client can ask it something.
+  const ask = kind === 'postgres' ? ['exec', container, 'pg_isready', '-U', 'pen', '-d', 'pen', '-h', '127.0.0.1'] : ['exec', '-e', `MYSQL_PWD=${password}`, container, 'mysql', '-upen', '-h127.0.0.1', '-e', 'select 1', 'pen'];
+  let ready = false;
+  for (let i = 0; i < 90 && !ready; i++) { ready = docker(ask).code === 0; if (!ready) spawnSync('/bin/sleep', ['1']); }
+  if (!ready) { docker(['rm', '-f', '-v', container]); throw new HttpError(504, 'The database did not become ready within a minute and a half.'); }
+  const env: Record<string, string> = kind === 'postgres'
+    ? { DATABASE_URL: `postgres://pen:${password}@127.0.0.1:${port}/pen`, PGHOST: '127.0.0.1', PGPORT: String(port), PGUSER: 'pen', PGPASSWORD: password, PGDATABASE: 'pen' }
+    : { DATABASE_URL: `mysql://pen:${password}@127.0.0.1:${port}/pen`, MYSQL_HOST: '127.0.0.1', MYSQL_PORT: String(port), MYSQL_USER: 'pen', MYSQL_PASSWORD: password, MYSQL_DATABASE: 'pen' };
+  return { kind, container, port, password, env };
+}
+/** Runs SQL against a trial's Postgres or MySQL with the database's own client, inside its container. */
+export function queryServed(teamId: number, uuid: string, sql: string): { output: string; code: number } {
+  const s = served(owned(teamId, uuid).uuid);
+  if (!s) throw new HttpError(409, 'It has no Postgres or MySQL database.');
+  const r = s.kind === 'postgres' ? docker(['exec', '-i', '-e', `PGPASSWORD=${s.password}`, s.container, 'psql', '-X', '-q', '-U', 'pen', '-d', 'pen', '-h', '127.0.0.1', '-v', 'ON_ERROR_STOP=1'], sql) : docker(['exec', '-i', '-e', `MYSQL_PWD=${s.password}`, s.container, 'mysql', '-upen', '-h127.0.0.1', '--table', 'pen'], sql);
+  return { output: `${r.out}${r.err ? `\n${r.err}` : ''}`.trim().slice(-100_000), code: r.code };
+}
+
+/**
+ * Gives a tried repository a database of its own, or takes it away. SQLite is a file in its folder. Postgres and
+ * MySQL each run in Docker beside it. Either way its program is told through DATABASE_URL (and the usual names for
+ * that kind) from its next start, a `db/seed.sql` in the repository is run into it once, and a running program is
+ * started again so that it sees the change. Taking it away deletes what is in it.
+ */
+export async function setDatabase(teamId: number, uuid: string, want: boolean | DatabaseKind | 'none'): Promise<{ database: DatabaseKind | null; seeded: boolean }> {
   const trial = owned(teamId, uuid);
+  notHeld(trial);
   if (!trial.stack || trial.stack === 'page' || trial.state === 'building' || trial.state === 'cannot') throw new HttpError(409, 'There is nothing here to give a database to.');
+  const kind: DatabaseKind | null = want === true ? 'sqlite' : want === false || want === 'none' ? null : want;
+  if (kind !== null && !['sqlite', 'postgres', 'mysql'].includes(kind)) throw new HttpError(422, 'That is not a kind of database offered here.');
   const dir = nativeDir(trial.uuid);
-  const file = join(dir, 'data', 'app.db');
+  const project = projectOf(trial);
   let seeded = false;
-  if (on && !existsSync(file)) {
-    mkdirSync(join(dir, 'data'), { recursive: true });
-    writeFileSync(file, '');
-    const project = projectOf(trial);
-    if (existsSync(join(project, 'db', 'seed.sql'))) {
-      const r = await limited(dir, { stack: trial.stack as RunPlan['stack'], kind: 'tool', why: '', install: null, start: 'sqlite3 "$SQLITE_PATH" < db/seed.sql', pageFolders: [], tools: trial.tools ?? [], hint: null }, project);
-      seeded = r.code === 0;
+  if (databaseOf(trial.uuid) !== kind) {
+    // Whatever it had is taken away first.
+    dropServed(trial.uuid);
+    rmSync(join(dir, 'data'), { recursive: true, force: true });
+    if (kind) mkdirSync(join(dir, 'data'), { recursive: true });
+    const seed = existsSync(join(project, 'db', 'seed.sql')) ? readFileSync(join(project, 'db', 'seed.sql'), 'utf8') : null;
+    if (kind === 'sqlite') {
+      writeFileSync(join(dir, 'data', 'app.db'), '');
+      if (seed !== null) seeded = (await limited(dir, { stack: trial.stack as RunPlan['stack'], kind: 'tool', why: '', install: null, start: 'sqlite3 "$SQLITE_PATH" < db/seed.sql', pageFolders: [], tools: trial.tools ?? [], hint: null }, project)).code === 0;
+    } else if (kind) {
+      const s = startServed(trial.uuid, kind);
+      writeFileSync(servedFile(trial.uuid), JSON.stringify(s), { mode: 0o600 });
+      if (seed !== null) seeded = queryServed(teamId, uuid, seed).code === 0;
     }
-  } else if (!on && existsSync(file)) rmSync(join(dir, 'data'), { recursive: true, force: true });
-  recordDatabase(trial, on);
+  }
+  recordDatabase(trial, kind);
   // A program that is running is started again, so that it is told about the database (or no longer is).
   if (trial.state === 'running' && (trial.kind === 'server' || trial.kind === 'tab')) { stop(trial.id); setTrial(trial.id, { state: 'asleep', urls: [] }); await wakeTrial(teamId, uuid); }
-  return { database: on, seeded };
+  return { database: kind, seeded };
 }
 
 // ---------- a tried repository's files, to read and change (compiler's editor, kept plain)
@@ -485,27 +562,34 @@ const LANGUAGES: Language[] = [
 ];
 /** Whether a language's tool is really on this Mac. macOS ships a `java` that only says Java is not installed. */
 const usable = (l: Language): boolean => installed(l.tool) && (l.tool !== 'java' || spawnSync('/usr/libexec/java_home', [], { stdio: 'ignore' }).status === 0);
-/** The languages code can be written in here: the ones whose tool is on this Mac. */
+/**
+ * The languages code can be written in here: the ones whose tool is on this Mac, and after them the ones compiler
+ * runs in Docker whose image is on this Mac (said in their name).
+ */
 export function languages(): Array<Pick<Language, 'id' | 'name' | 'sample'>> {
-  return LANGUAGES.filter(usable).map(({ id, name, sample }) => ({ id, name, sample }));
+  const own = LANGUAGES.filter(usable).map(({ id, name, sample }) => ({ id, name, sample }));
+  return [...own, ...dockerLanguages().filter((d) => !own.some((l) => l.id === d.id)).map(({ id, name, sample }) => ({ id, name: `${name} (in Docker)`, sample }))];
 }
-/** Runs a piece of code once, inside the seal, in a folder of its own that is removed afterwards. */
+/** Runs a piece of code once, in a folder of its own that is removed afterwards: inside the seal, or, for a language this Mac has no tool for, in compiler's Docker image for it. */
 export async function runCode(language: string, code: string): Promise<{ output: string; code: number | null; stopped: string | null }> {
   const lang = LANGUAGES.find((l) => l.id === language && usable(l));
-  if (!lang) throw new HttpError(422, 'That language is not on this Mac.');
+  const inDocker = lang ? undefined : dockerLanguages().find((l) => l.id === language);
+  if (!lang && !inDocker) throw new HttpError(422, 'That language is not on this Mac.');
   if (!code.trim() || code.length > 200_000) throw new HttpError(422, 'Give some code to run.');
   const uuid = `scratch${randomUUID().replace(/-/g, "")}`.slice(0, 39);
   const dir = nativeDir(uuid);
   mkdirSync(join(dir, 'src'), { recursive: true });
-  writeFileSync(join(dir, 'src', lang.file), code);
+  writeFileSync(join(dir, 'src', (lang ?? inDocker!).file), code);
   try {
-    return await limited(dir, { stack: 'node', kind: 'tool', why: '', install: null, start: lang.run, pageFolders: [], tools: [lang.tool], hint: null });
+    if (inDocker) return await runInDocker(inDocker, realpathSync(join(dir, 'src')), runSeconds(), memoryLimitMb());
+    return await limited(dir, { stack: 'node', kind: 'tool', why: '', install: null, start: lang!.run, pageFolders: [], tools: [lang!.tool], hint: null });
   } finally { removeNativeDir(uuid); }
 }
 
 /** Wakes a sleeping (or stopped) trial: its program is started again from the files already there; nothing is installed again. */
 export async function wakeTrial(teamId: number, uuid: string, command?: string): Promise<Trial> {
   const trial = owned(teamId, uuid);
+  notHeld(trial);
   // With a command of the person's own (as GitTube lets a start command be changed), anything that is not busy
   // can be started; without one, only what is asleep or stopped.
   if (command !== undefined && (!command.trim() || command.length > 2000)) throw new HttpError(422, 'Give the command to start it with.');
@@ -526,7 +610,12 @@ export async function wakeTrial(teamId: number, uuid: string, command?: string):
 
 export function trialsOf(teamId: number): Array<Trial & { application_path: string | null; status: string | null; output: boolean; terminal: boolean; files: boolean }> {
   return ctx().store.all('trials').filter((t) => t.team_id === teamId).sort((a, b) => b.id - a.id)
-    .map((t) => ({ ...t, database: (() => { try { return hasDatabase(t.uuid); } catch { return false; } })(), videos: t.videos ? forThisMac(teamId, t.videos) : t.videos, application_path: null, status: null, output: !!t.stack && t.stack !== 'page', terminal: !!t.stack && t.stack !== 'page' && t.state !== 'building' && t.state !== 'cannot', files: !!t.stack && t.state !== 'building' && t.state !== 'cannot' }));
+    .map((t) => ({ ...t, database: (() => { try { return databaseOf(t.uuid); } catch { return null; } })(), videos: t.videos ? forThisMac(teamId, t.videos) : t.videos, application_path: null, status: null, output: !!t.stack && t.stack !== 'page', terminal: !!t.stack && t.stack !== 'page' && t.state !== 'building' && t.state !== 'cannot' && t.state !== 'held', files: !!t.stack && t.state !== 'building' && t.state !== 'cannot' }));
+}
+
+/** A trial the reading of its code stopped runs nothing until the person says to go on (`goOn`): every other way of starting something in it is refused. */
+function notHeld(trial: Trial): void {
+  if (trial.state === 'held') throw new HttpError(409, 'The reading of its code stopped it. Nothing of it is run until you choose "Run it anyway" on its row.');
 }
 
 function owned(teamId: number, uuid: string): Trial {
@@ -544,6 +633,7 @@ export function trialOutput(teamId: number, uuid: string): string {
 /** What to start a sealed shell in a trial's folder with. The shell is under the same seal as the program. */
 export async function trialShell(teamId: number, uuid: string): Promise<{ file: string; args: string[]; cwd: string; env: Record<string, string> }> {
   const trial = owned(teamId, uuid);
+  notHeld(trial);
   if (!trial.stack || trial.stack === 'page' || !existsSync(nativeDir(trial.uuid))) throw new HttpError(400, 'This trial has no terminal.');
   return sealedShell(nativeDir(trial.uuid), { tools: trial.tools ?? [] }, projectOf(trial));
 }
@@ -567,6 +657,7 @@ function stop(trialId: number): void {
 export async function removeTrial(teamId: number, uuid: string): Promise<void> {
   const trial = owned(teamId, uuid);
   stop(trial.id);
+  dropServed(trial.uuid); // its database container, if it has one, goes with it
   removeNativeDir(trial.uuid);
   ctx().store.delete('trials', trial.id);
 }
@@ -579,6 +670,7 @@ export function stopAllTrials(): void {
 
 /** At start: a trial left as running or building by an app that has since closed is no longer running. */
 export function settleTrialsAtStart(): void {
+  emptyTrash(); // what a closed run of the app had not finished deleting
   for (const t of ctx().store.all('trials')) {
     if (t.online && (t.kind === 'server' || t.kind === 'tab')) {
       // What is online on this Mac is started again with Coolimac.

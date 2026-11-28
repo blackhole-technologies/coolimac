@@ -44,6 +44,18 @@ writeFileSync(join(tab, 'package.json'), '{"type":"module","private":true}\n');
 cpSync(join(project, 'node_modules', 'esbuild'), join(tab, 'node_modules', 'esbuild'), { recursive: true, dereference: true });
 cpSync(join(project, 'node_modules', '@esbuild', 'darwin-arm64'), join(tab, 'node_modules', '@esbuild', 'darwin-arm64'), { recursive: true, dereference: true });
 
+// The code reader (src/reader/), built into the app as two files: the reading itself, and the program that reads
+// the files under the seal. Reader.swift calls the first; the first runs the second inside the trial's seal.
+const reader = join(app, 'Contents', 'Resources', 'reader');
+mkdirSync(reader, { recursive: true });
+const needsRequire = { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);' };
+await build({ entryPoints: [join(project, 'src', 'reader', 'read.ts')], outfile: join(reader, 'read.mjs'), bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'error', banner: needsRequire });
+await build({ entryPoints: [join(project, 'src', 'reader', 'cli.ts')], outfile: join(reader, 'scan.mjs'), bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'error', banner: needsRequire });
+// The two decisions the app asks of the web app's own flow (src/guard-cli.ts): pnpm in place of npm, and repair.
+await build({ entryPoints: [join(project, 'src', 'guard-cli.ts')], outfile: join(reader, 'guard.mjs'), bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'error', banner: needsRequire });
+// The reader's code looks for the app's version one folder above itself.
+writeFileSync(join(app, 'Contents', 'Resources', 'package.json'), '{"name":"coolimac","version":"0.1.0","type":"module","private":true}\n');
+
 // The Monaco editor (the editor the owner's compiler project uses) for the app's Files and Write code windows:
 // its files, and one small page that hosts it and talks to the app.
 const monaco = join(app, 'Contents', 'Resources', 'monaco');

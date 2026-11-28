@@ -71,7 +71,7 @@ enum FilesWindow {
         guard let project = store.projectFolder(trial.id) else { return }
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         w.title = "Files of \(trial.repo)"
-        w.contentView = NSHostingView(rootView: FilesView(project: project, inTab: trial.inTab))
+        w.contentView = NSHostingView(rootView: FilesView(project: project, inTab: trial.inTab, saved: { [weak store] path, text in store?.recordEdit(trial.id, path, text) }))
         w.isReleasedWhenClosed = false
         w.center()
         w.makeKeyAndOrderFront(nil)
@@ -82,6 +82,8 @@ enum FilesWindow {
 struct FilesView: View {
     let project: URL
     let inTab: Bool
+    /// Told of each file saved, so the change goes into the run record.
+    var saved: (String, String) -> Void = { _, _ in }
     @State private var files: [String] = []
     @State private var chosen: String?
     @State private var text = ""
@@ -99,7 +101,7 @@ struct FilesView: View {
                 HStack {
                     Button("Save") {
                         guard let chosen else { return }
-                        do { try ProjectFiles.write(project, chosen, text); note = "Saved \(chosen). " + (inTab ? "It runs in the browser tab, so the change shows when its page is reloaded." : "A running program has to be stopped and woken to pick up a change.") }
+                        do { try ProjectFiles.write(project, chosen, text); saved(chosen, text); note = "Saved \(chosen). " + (inTab ? "It runs in the browser tab, so the change shows when its page is reloaded." : "A running program has to be stopped and woken to pick up a change.") }
                         catch { note = error.localizedDescription }
                     }
                     .disabled(chosen == nil).accessibilityLabel("Save the file").accessibilityIdentifier("files-save")

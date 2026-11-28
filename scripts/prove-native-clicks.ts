@@ -74,7 +74,7 @@ const github = await startFakeGitHub();
 const child = spawn(app, [], { stdio: 'ignore', env: { ...process.env, COOLIMAC_GITHUB_API: `http://127.0.0.1:${github.port}`, COOLIMAC_GITHUB_DOWNLOADS: `http://127.0.0.1:${github.port}`, COOLIMAC_NODE_DIR: dirname(process.execPath) } });
 try {
   let text = await until((t) => t.includes('Paste a GitHub address above'), 20);
-  check(text.includes('Paste a GitHub address above') && text.includes('No Docker and no Linux machine'), 'the app opened; its window reads "Paste a public GitHub repository…" and "Paste a GitHub address above and press Run."');
+  check(text.includes('Paste a GitHub address above') && text.includes('Docker is used only for a Postgres or MySQL database'), 'the app opened; its window reads "Paste a public GitHub repository…" and "Paste a GitHub address above and press Run."');
 
   check(setField('address', 'this is not a repository') === 'ok' && (await sleep(500), enabled('run')) === 'false', 'with "this is not a repository" in the address box, the Run button is not pressable');
 

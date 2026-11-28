@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { homedir } from 'node:os';
 import { sealProfile, sealedEnv, toolFolders } from '../src/native.ts';
+// The tests decide the same on every Mac: GitTube's desktop-web is taken as not being there.
+process.env.COOLIMAC_DESKTOP_WEB = '';
+
 
 test('the seal refuses the home folder, writes outside the program\'s folder, the Mac\'s services, other programs, and every way out but the proxy', () => {
   const dir = '/private/tmp/example/trial';

@@ -18,7 +18,8 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
-import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile, putOnline, takeOffline, onlineTarget, onlineButDown, setDatabase } from './tryrepo.ts';
+import { goOn, removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile, putOnline, takeOffline, onlineTarget, onlineButDown, setDatabase, queryServed } from './tryrepo.ts';
+import { readerSettings, setReaderSettings } from './reader/settings.ts';
 import { recordsOf } from './records.ts';
 import { catalogOf, feedOf, forget, picksOf, setNote, setShowsOtherSystems, showsOtherSystems, asksClaude, setAsksClaude } from './catalog.ts';
 import { engineSealed, machineEnabled } from './machine.ts';
@@ -227,6 +228,10 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
     return send(res, 200, teamNotificationSettings(teamId));
   }
   if (path === '/notifications/test' && method === 'POST') { requireRole('admin'); return send(res, 200, await testNotification(teamId)); }
+  const goMatch = /^\/trials\/([\w-]+)\/go-on$/.exec(path);
+  if (goMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await goOn(teamId, goMatch[1]!)); }
+  if (path === '/reader' && method === 'GET') return send(res, 200, readerSettings(teamId));
+  if (path === '/reader' && method === 'POST') { requireRole('admin'); return send(res, 200, setReaderSettings(teamId, body)); }
   if (path === '/trials' && method === 'GET') return send(res, 200, trialsOf(teamId));
   if (path === '/trials' && method === 'POST') { requireRole('admin'); return send(res, 201, await startTrial(teamId, String(body.url ?? ''), body.on_mac === true, body.online === true, { fresh: body.fresh === true, runOnce: body.run_once === true || body.run_once === 'on', ...(typeof body.version === 'string' ? { version: body.version } : {}) })); }
   const dlMatch = /^\/trials\/([\w-]+)\/download$/.exec(path);
@@ -248,7 +253,9 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
     return send(res, 200, fileMatch[2] === 'read' ? readTrialFile(teamId, fileMatch[1]!, String(body.path ?? '')) : writeTrialFile(teamId, fileMatch[1]!, String(body.path ?? ''), String(body.content ?? '')));
   }
   const dbMatch = /^\/trials\/([\w-]+)\/database$/.exec(path);
-  if (dbMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await setDatabase(teamId, dbMatch[1]!, body.on === true)); }
+  if (dbMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await setDatabase(teamId, dbMatch[1]!, typeof body.kind === 'string' ? body.kind as 'sqlite' | 'postgres' | 'mysql' | 'none' : body.on === true)); }
+  const sqlMatch = /^\/trials\/([\w-]+)\/database\/query$/.exec(path);
+  if (sqlMatch && method === 'POST') { requireRole('admin'); return send(res, 200, queryServed(teamId, sqlMatch[1]!, String(body.sql ?? ''))); }
   const onlineMatch = /^\/trials\/([\w-]+)\/(online|offline)$/.exec(path);
   if (onlineMatch && method === 'POST') { requireRole('admin'); return send(res, 200, onlineMatch[2] === 'online' ? await putOnline(teamId, onlineMatch[1]!, typeof body.address === 'string' ? body.address : undefined) : takeOffline(teamId, onlineMatch[1]!)); }
   const onceMatch = /^\/trials\/([\w-]+)\/run$/.exec(path);

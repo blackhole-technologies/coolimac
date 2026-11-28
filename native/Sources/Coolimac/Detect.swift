@@ -3,7 +3,7 @@
 // This file follows src/detect.ts in the web app rule for rule; test/plan-parity.test.ts holds them together.
 import Foundation
 
-struct RunPlan {
+struct RunPlan: Codable {
     var stack: String            // page | node | python | go | rust
     var kind: String             // page | server | tool
     var why: String
@@ -315,12 +315,111 @@ enum Detect {
         return .plan(RunPlan(stack: "go", kind: "tool", why: "A Go command-line tool. It is built, and you type to it in its terminal.", install: install, start: nil, pageFolders: [], tools: goTools, hint: "./.coolimac-app --help"))
     }
 
+    /// The older Node an old project needs, or nil. This Mac's Node is far newer than what a project from some
+    /// years ago was written for, and such a project stops inside its own old packages. A project is taken as old
+    /// when it uses webpack 4 or older, its old dev server, Babel 6 or node-sass, or when it names a Node of 18 or
+    /// older itself. Node 16 is the oldest made for Apple silicon. (The same rule as the web app's `olderNode`.)
+    static func olderNode(_ dir: URL) -> Int? {
+        guard let pkg = (try? JSONSerialization.jsonObject(with: Data((read(dir, "package.json") ?? "{}").utf8))) as? [String: Any] else { return nil }
+        var deps = pkg["dependencies"] as? [String: Any] ?? [:]
+        for (k, v) in pkg["devDependencies"] as? [String: Any] ?? [:] { deps[k] = v }
+        let major: (String?) -> Int? = { v in capture("(\\d+)", v ?? "").flatMap { Int($0) } }
+        let fit: (Int?) -> Int? = { m in m == nil || m! > 18 ? nil : max(16, m!) }
+        if let named = capture("^\\s*v?(\\d+)", read(dir, ".nvmrc") ?? read(dir, ".node-version") ?? "") { return fit(Int(named)) }
+        let engine = (((pkg["engines"] as? [String: Any])?["node"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let n = capture("<\\s*=?\\s*(\\d+)", engine).flatMap({ Int($0) }) { return fit(n - (matches("<\\s*=", engine) ? 0 : 1)) }
+        if matches("^[~^]?\\s*\\d+(\\.(\\d+|x|\\*))*$", engine) { return fit(major(engine)) }
+        let old: (String, Int) -> Bool = { name, upTo in
+            guard let v = deps[name] as? String, let m = major(v) else { return false }
+            return m <= upTo && !matches("^(github:|git|https?:|file:|\\*|latest)", v)
+        }
+        return old("webpack", 4) || old("webpack-dev-server", 3) || deps["babel-core"] != nil || deps["node-sass"] != nil ? 16 : nil
+    }
+    /// What a command needs fetched into the stores every trial shares (Trunk and its helpers, an older Node, a
+    /// Python), as commands of the app's own that run nothing of the repository's; nil when it needs nothing.
+    /// (The same as the web app's `storeFetch`.)
+    static func storeFetch(_ command: String) -> (tools: String?, python: String?)? {
+        var tools: [String] = []
+        if command.contains(trunkGet) { tools.append("\(trunkGet) && \(bindgenGet)") }
+        if let from = command.range(of: "A=arm64; "), let end = command.range(of: "export PATH=\"$N/bin:$PATH\"", range: from.lowerBound..<command.endIndex) { tools.append(String(command[from.lowerBound..<end.upperBound])) }
+        let python = capture("uv venv -q --python (\\d+\\.\\d+)\\b", command).map { "uv python install --no-config \($0)" }
+        return tools.isEmpty && python == nil ? nil : (tools.isEmpty ? nil : tools.joined(separator: "; "), python)
+    }
+    /// Fetches that Node once into the shared tools folder (from nodejs.org) and puts it in front of this Mac's.
+    static func olderNodeGet(_ m: Int) -> String { "A=arm64; \(m <= 16 ? "arch -x86_64 /usr/bin/true 2>/dev/null && A=x64; " : "")N=\"$COOLIMAC_TOOLS_STORE/node-\(m)-$A\"; [ -x \"$N/bin/node\" ] || { F=$(curl -fsSL https://nodejs.org/dist/latest-v\(m).x/SHASUMS256.txt | grep -o \"node-v[0-9.]*-darwin-$A.tar.gz\" | head -1); [ -n \"$F\" ] && mkdir -p \"$N\" && curl -fsSL \"https://nodejs.org/dist/latest-v\(m).x/$F\" | tar -xz -C \"$N\" --strip-components 1; }; export PATH=\"$N/bin:$PATH\"" }
+    private static func withOlderNode(_ dir: URL, _ found: Detection?) -> Detection? {
+        guard case .plan(var plan)? = found, plan.stack == "node", plan.kind != "tab", let m = olderNode(dir) else { return found }
+        let get = olderNodeGet(m)
+        plan.why += " It is an old project, so Node \(m) is fetched for it and used instead of this Mac's."
+        plan.install = plan.install.map { "\(get); { \($0); }" }
+        plan.start = plan.start.map { "\(get); \($0)" }
+        return .plan(plan)
+    }
+
+    /// Trunk (the tool that builds a Rust app for the browser) and its two helpers, fetched once into Coolimac's
+    /// shared tools folder. Trunk cannot download its helpers itself inside the seal. (The same lines as the web app's.)
+    static let trunkGet = "{ [ -x \"$COOLIMAC_TOOLS_STORE/bin/trunk\" ] || { mkdir -p \"$COOLIMAC_TOOLS_STORE/bin\" && curl -fsSL \"https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-$(uname -m | sed s/arm64/aarch64/)-apple-darwin.tar.gz\" | tar -xz -C \"$COOLIMAC_TOOLS_STORE/bin\"; }; }"
+    static let bindgenGet = "V=$(awk '/^name = \"wasm-bindgen\"$/{getline; gsub(/[^0-9.]/,\"\"); print; exit}' Cargo.lock 2>/dev/null); A=$(uname -m | sed s/arm64/aarch64/); if [ -n \"$V\" ]; then B=\"$COOLIMAC_TOOLS_STORE/wasm-bindgen-$V\"; [ -x \"$B/wasm-bindgen\" ] || { mkdir -p \"$B\" && curl -fsSL \"https://github.com/rustwasm/wasm-bindgen/releases/download/$V/wasm-bindgen-$V-$A-apple-darwin.tar.gz\" | tar -xz -C \"$B\" --strip-components 1; }; export PATH=\"$B:$PATH\"; fi; O=\"$COOLIMAC_TOOLS_STORE/binaryen-131\"; [ -x \"$O/bin/wasm-opt\" ] || { mkdir -p \"$O\" && curl -fsSL \"https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-$(uname -m)-macos.tar.gz\" | tar -xz -C \"$O\" --strip-components 1; }; export PATH=\"$O/bin:$PATH\""
+
+    /// GitTube's desktop-web (the owner's bit-tube project, apps/desktop-web): it builds an eframe desktop app so that
+    /// its window is served as a page. Coolimac uses it as it is when it is on this Mac. COOLIMAC_DESKTOP_WEB names
+    /// another place for it; set to nothing, it is not used.
+    static var desktopWeb: String? {
+        let p = ProcessInfo.processInfo.environment["COOLIMAC_DESKTOP_WEB"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Projects/bit-tube/apps/desktop-web/src/main.ts").path
+        return !p.isEmpty && FileManager.default.fileExists(atPath: p) ? p : nil
+    }
+
+    /// A project may pin one exact Rust this Mac does not have while its own Cargo.toml says an older Rust is
+    /// enough: then this Mac's Rust is used for it. (The same rule and line as the web app's `RUST_PIN`.)
+    static let rustPin = "T=$(sed -n 's/^ *channel *= *\"\\([^\"]*\\)\".*/\\1/p' rust-toolchain.toml 2>/dev/null; [ -f rust-toolchain ] && head -1 rust-toolchain); D=\"${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$T-$(uname -m | sed s/arm64/aarch64/)-apple-darwin\"; H=1; [ -d \"$D\" ] || H=; for G in $(sed -n 's/^ *targets *= *\\[\\(.*\\)\\].*/\\1/p' rust-toolchain.toml 2>/dev/null | tr -d '\" ' | tr ',' ' '); do [ -d \"$D/lib/rustlib/$G\" ] || H=; done; if [ -n \"$T\" ] && [ -z \"$H\" ]; then export RUSTUP_TOOLCHAIN=stable; echo \"[it asks for Rust $T, which this Mac does not have; its own Cargo.toml says an older Rust is enough, so this Mac's is used]\"; fi"
+    private static func withRustPin(_ dir: URL, _ found: Detection?) -> Detection? {
+        guard case .plan(var plan)? = found, plan.stack == "rust", isFile(dir, "rust-toolchain.toml") || isFile(dir, "rust-toolchain"),
+              matches("^\\s*rust-version\\s*=", read(dir, "Cargo.toml") ?? "", [.anchorsMatchLines]) else { return found }
+        plan.install = plan.install.map { "\(rustPin); \($0)" }
+        if plan.kind != "page" { plan.start = plan.start.map { "\(rustPin); \($0)" } }
+        return .plan(plan)
+    }
+
     private static func detectRust(_ dir: URL) -> Detection? {
         guard read(dir, "Cargo.toml") != nil else { return nil }
         let tomls = sources(dir, depth: 3) { $0 == "Cargo.toml" }
         let deps: (String) -> Bool = { name in anySource(tomls, "^\\s*(\\[(?:[^\\]]*\\.)?dependencies\\.\(name)\\]|\(name)\\s*(=|\\.workspace|\\.version))", [.anchorsMatchLines]) }
         let web = ["actix-web", "axum", "rocket", "warp", "poem", "salvo", "tide", "tiny_http", "hyper", "rouille"]
         let windows = ["eframe", "winit", "iced", "tauri", "bevy", "slint", "gtk4", "gtk", "macroquad", "ggez", "sdl2"]
+        // A Rust app with a browser build made by Trunk (a folder with a Trunk.toml, or an index.html that says
+        // `data-trunk`) is built to WebAssembly and shown as a page: nothing of it runs on the Mac once it is built.
+        let trunkAt = sources(dir, depth: 3) { $0 == "Trunk.toml" || $0 == "index.html" }
+            .filter { $0.lastPathComponent == "Trunk.toml" || matches("data-trunk", read($0.deletingLastPathComponent(), "index.html") ?? "") }
+            .map { $0.deletingLastPathComponent().realPath }.filter { isFile($0, "index.html") }
+            .sorted { $0.path.split(separator: "/").count < $1.path.split(separator: "/").count }.first
+        if let trunkAt {
+            let top = dir.realPath.path
+            let rel = trunkAt.path == top ? "." : String(trunkAt.path.dropFirst(top.count + 1))
+            let dist = capture("^\\s*dist\\s*=\\s*[\"']([^\"']+)[\"']", read(trunkAt, "Trunk.toml") ?? "", [.anchorsMatchLines]) ?? "dist"
+            // Where the built page lands, from the project's folder (`../../dist/web` from `apps/web` is `dist/web`).
+            var parts: [String] = []
+            for p in "\(rel)/\(dist)".split(separator: "/").map(String.init) { if p == ".." { _ = parts.popLast() } else if p != "." { parts.append(p) } }
+            if matches("^[\\w./-]+$", rel), matches("^[\\w./-]+$", dist), !dist.hasPrefix("/") {
+                return .plan(RunPlan(stack: "rust", kind: "page", why: "A Rust app with a browser build (Trunk). It is built to WebAssembly once, and then runs in the browser tab; nothing of it runs on this Mac after that.", install: "\(trunkGet) && \(bindgenGet); (cd \(rel) && \"$COOLIMAC_TOOLS_STORE/bin/trunk\" build --release)", start: nil, pageFolders: [parts.joined(separator: "/")], tools: ["cargo"], hint: nil))
+            }
+        }
+        // An eframe app is not turned away when GitTube's desktop-web is here: it is built with it and its window is
+        // shown as a page (the storytold repositories, which GitTube already runs this way).
+        if windows.first(where: deps) == "eframe", desktopWeb != nil {
+            let uses = "^\\s*\\[(?:[^\\]]*\\.)?dependencies\\.eframe\\]|^\\s*eframe\\s*(?:=|\\.workspace\\b|\\.version\\b|\\.path\\b)"
+            let top = dir.realPath.path
+            let crates = tomls.map { $0.deletingLastPathComponent().realPath }.filter { folder in
+                let toml = read(folder, "Cargo.toml") ?? ""
+                return matches("^\\s*\\[package\\]", toml, [.anchorsMatchLines]) && matches(uses, toml, [.anchorsMatchLines]) && (matches("^\\s*\\[\\[bin\\]\\]", toml, [.anchorsMatchLines]) || isFile(folder.appendingPathComponent("src"), "main.rs"))
+            }.sorted { $0.path.split(separator: "/").count < $1.path.split(separator: "/").count }
+            if let crate = crates.first {
+                let rel = crate.path == top ? "." : String(crate.path.dropFirst(top.count + 1))
+                if matches("^[\\w./-]+$", rel) {
+                    let app = "node \"$COOLIMAC_DESKTOP_WEB\" --eframe \(rel)"
+                    return .plan(RunPlan(stack: "rust", kind: "server", why: "A desktop app built on eframe. Its window is shown as a page: it is built with GitTube's desktop-web, which stands in for the window.", install: "\(app) --build", start: app, pageFolders: [], tools: ["cargo", "node"], hint: nil))
+                }
+            }
+        }
         if let window = windows.first(where: deps) {
             return .cannot("It is a desktop app that opens its own window (\(window)), not a page or a tool you type to. It needs to be installed on your own machine.")
         }
@@ -364,7 +463,7 @@ enum Detect {
             let name = missing == "cargo" ? "Rust" : missing == "python3" ? "Python" : missing == "go" ? "Go" : missing == "node" ? "Node" : missing
             return .cannot("It needs \(name), which is not installed on this Mac.")
         }
-        if let found = need(detectNode(dir, installed, tab)) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir, installed)) ?? need(detectRust(dir)) { return found }
+        if let found = need(withOlderNode(dir, detectNode(dir, installed, tab))) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir, installed)) ?? need(withRustPin(dir, detectRust(dir))) { return found }
         if isFile(dir, "index.html") { return .plan(RunPlan(stack: "page", kind: "page", why: "A plain web page (index.html). Its files are shown as they are.", install: nil, start: nil, pageFolders: [""], tools: [], hint: nil)) }
         if let sub = ["public", "docs", "site", "www", "dist"].first(where: { isFile(dir.appendingPathComponent($0), "index.html") }) {
             return .plan(RunPlan(stack: "page", kind: "page", why: "A plain web page, in its \(sub) folder. Its files are shown as they are.", install: nil, start: nil, pageFolders: [sub], tools: [], hint: nil))

@@ -10,7 +10,10 @@ import { join } from 'node:path';
 import { boot } from '../src/bootstrap.ts';
 import { registerRootUser, rootTeam } from '../src/teams.ts';
 import { nativeDir } from '../src/native.ts';
-import { removeTrial, startTrial, stopAllTrials, trialArchive, trialOutput, trialShell, trialsOf } from '../src/tryrepo.ts';
+import { removeTrial, startTrial, stopAllTrials, trialArchive, trialOutput, trialShell, trialsOf, writeTrialFile } from '../src/tryrepo.ts';
+import { recordOf } from '../src/records.ts';
+// The tests decide the same on every Mac: GitTube's desktop-web is taken as not being there.
+process.env.COOLIMAC_DESKTOP_WEB = '';
 
 const realFetch = globalThis.fetch;
 const work = mkdtempSync(join(tmpdir(), 'coolify-try-'));
@@ -98,6 +101,7 @@ HTTPServer(('0.0.0.0', int(os.environ['PORT'])), H).serve_forever()
   makeRepo('gowide', { 'go.mod': 'module gowide\n\ngo 1.21\n', 'main.go': `package main
 
 import (
+
 	"fmt"
 	"net/http"
 	"os"
@@ -117,7 +121,9 @@ func main() {
     const api = /^https:\/\/api\.github\.com\/repos\/me\/(\w+)$/.exec(url);
     if (api) return tarballs[api[1]!] ? Response.json({ default_branch: 'main', description: null, license: { spdx_id: 'MIT' } }) : new Response('{}', { status: 404 });
     const dl = /^https:\/\/codeload\.github\.com\/me\/(\w+)\//.exec(url);
-    if (dl) return new Response(new Uint8Array(tarballs[dl[1]!]!), { status: 200 });
+    // A download by commit is answered with that commit's files when the test made them.
+    const at = /\/tar\.gz\/([0-9a-f]{40})$/.exec(url)?.[1];
+    if (dl) return new Response(new Uint8Array((at && tarballs[`${dl[1]}@${at}`]) || tarballs[dl[1]!]!), { status: 200 });
     return realFetch(input, init);
   }) as typeof fetch;
 
@@ -291,4 +297,64 @@ test('a program that uses more memory than one trial may is stopped, and the tri
     assert.match(after.note ?? '', /stopped because it was using \d+ MB of memory, more than the 64 MB/);
     await removeTrial(rootTeam().id, t.uuid);
   } finally { delete process.env.COOLIMAC_MAX_MEMORY_MB; }
+});
+
+// ---------- the run record
+
+/** Makes one commit of a small page in a git repository of its own, and gives the commit and its archive as GitHub would send it (the commit is written in the archive). */
+function commitPage(repo: string, title: string): { sha: string; archive: Buffer } {
+  const git = (...args: string[]): string => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
+  if (!existsSync(join(repo, '.git'))) { mkdirSync(repo, { recursive: true }); git('init', '-q', '-b', 'main'); }
+  writeFileSync(join(repo, 'index.html'), `<!doctype html><title>${title}</title><p>${title}</p>`);
+  git('add', '-A'); git('commit', '-q', '-m', title);
+  const sha = git('rev-parse', 'HEAD');
+  return { sha, archive: execFileSync('git', ['-C', repo, 'archive', '--format=tar.gz', '--prefix=rec-main/', 'HEAD']) };
+}
+const titleAt = async (url: string): Promise<string> => /<title>([^<]*)<\/title>/.exec(await (await realFetch(url)).text())?.[1] ?? '';
+const gone = async (uuid: string): Promise<void> => { for (let i = 0; i < 80 && trialsOf(rootTeam().id).some((t) => t.uuid === uuid); i++) await new Promise((r) => setTimeout(r, 250)); };
+
+test('the run record: run once and delete; run again from the record; a change made here is kept and put back; the version that worked is used when the repository has moved on; a new scan makes a new entry', async () => {
+  const team = rootTeam().id;
+  const repo = join(work, 'rec-git');
+  const one = commitPage(repo, 'First');
+  tarballs.rec = one.archive; tarballs[`rec@${one.sha}`] = one.archive;
+  const key = { team_id: team, repo: 'me/rec', directory: '/' };
+
+  // Run once: the entry is written, the files are deleted, the record stays.
+  const first = await startTrial(team, 'me/rec', false, false, { runOnce: true });
+  await gone(first.uuid);
+  assert.equal(trialsOf(team).some((t) => t.uuid === first.uuid), false, 'the try was removed after its one run');
+  assert.equal(existsSync(nativeDir(first.uuid)), false, 'its files were deleted');
+  let entry = recordOf(key)!.versions.find((v) => v.version === one.sha)!;
+  assert.deepEqual([entry.worked, entry.outcome, entry.runs, entry.page?.status, entry.page?.title], [true, 'running', 1, 200, 'First']);
+
+  // The same version again: run the way the record says. A file changed here goes into the record.
+  let t = await settled((await startTrial(team, 'me/rec')).uuid);
+  assert.equal(t.state, 'running', t.note ?? '');
+  assert.match(t.why ?? '', new RegExp(`^Run the way its record says this version \\(${one.sha.slice(0, 7)}\\)`));
+  writeTrialFile(team, t.uuid, 'index.html', '<!doctype html><title>Altered</title>');
+  assert.deepEqual(recordOf(key)!.versions.find((v) => v.version === one.sha)!.edits.map((e) => e.path), ['index.html']);
+  await removeTrial(team, t.uuid);
+
+  // The repository moves on. Tried again: the version that worked is fetched and run, with the change put back, and a newer one is offered.
+  const two = commitPage(repo, 'Second');
+  tarballs.rec = two.archive; tarballs[`rec@${two.sha}`] = two.archive;
+  t = await settled((await startTrial(team, 'me/rec')).uuid);
+  assert.equal(t.state, 'running', t.note ?? '');
+  assert.deepEqual([t.version, t.newer, await titleAt(t.urls[0]!)], [one.sha, two.sha, 'Altered']);
+  await removeTrial(team, t.uuid);
+
+  // A new scan of the newer version makes its own entry, without the older version's change.
+  t = await settled((await startTrial(team, 'me/rec', false, false, { fresh: true })).uuid);
+  assert.deepEqual([t.state, t.version, await titleAt(t.urls[0]!)], ['running', two.sha, 'Second']);
+  for (let i = 0; i < 40 && !recordOf(key)!.versions.some((v) => v.version === two.sha && v.runs > 0); i++) await new Promise((r) => setTimeout(r, 250));
+  entry = recordOf(key)!.versions.find((v) => v.version === two.sha)!;
+  assert.deepEqual([entry.worked, entry.edits.length, entry.page?.title], [true, 0, 'Second']);
+  assert.equal(recordOf(key)!.versions.length, 2);
+  await removeTrial(team, t.uuid);
+
+  // With the newest version on record, it is run from its entry and nothing newer is offered.
+  t = await settled((await startTrial(team, 'me/rec')).uuid);
+  assert.deepEqual([t.state, t.version, t.newer ?? null], ['running', two.sha, null]);
+  await removeTrial(team, t.uuid);
 });
