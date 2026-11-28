@@ -582,8 +582,8 @@ final class TrialStore: ObservableObject {
         if let command {
             guard !command.trimmingCharacters(in: .whitespaces).isEmpty, trial.state != .working, plan.stack != "page" else { return }
             if let p = processes.removeValue(forKey: id) { Engine.stop(p) }
-            plan.start = command; plan.kind = "server"
-            update(id) { $0.plan?.start = command; $0.plan?.kind = "server"; $0.port = nil; $0.why = "Started with a command of your own: \(command)" }
+            plan.start = Detect.keptPrefix(trial.plan?.start ?? trial.plan?.install) + command; plan.kind = "server"
+            update(id) { $0.plan?.start = plan.start; $0.plan?.kind = "server"; $0.port = nil; $0.why = "Started with a command of your own: \(command)" }
             Records.change(trial) { $0.startWith = command }
         } else { guard plan.start != nil, trial.state == .asleep || trial.state == .stopped else { return } }
         plan.install = nil

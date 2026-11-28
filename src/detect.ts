@@ -100,6 +100,16 @@ export function storeFetch(command: string): { tools: string | null; python: str
   const python = /uv venv -q --python (\d+\.\d+)\b/.exec(command)?.[1];
   return tools.length || python ? { tools: tools.length ? tools.join('; ') : null, python: python ? `uv python install --no-config ${python}` : null } : null;
 }
+/**
+ * What Coolimac put in front of a plan's own command to make it run here (a Rust pin set aside, an older Node), so
+ * that a start command the person gives instead keeps it (paperclip, started with its dev script, lost the Rust pin).
+ */
+export function keptPrefix(planned: string | null | undefined): string {
+  const c = planned ?? '';
+  const pin = c.indexOf(RUST_PIN);
+  const ok = pin >= 0 && c.slice(0, pin).endsWith('RUST_OLDER_OK=1; ') ? 'RUST_OLDER_OK=1; ' : '';
+  return `${pin >= 0 ? `${ok}${RUST_PIN}; ` : ''}${olderNodePart(pin >= 0 ? c.slice(pin + RUST_PIN.length + 2) : c)}`;
+}
 /** The part of an install or start command that fetches an older Node, or '' when it has none. */
 export const olderNodePart = (command: string | null | undefined): string => /^A=arm64; .*?export PATH="\$N\/bin:\$PATH"; /.exec(command ?? '')?.[0] ?? '';
 /** A Node plan, changed to use the older Node its project needs. A project run in the browser tab is left alone: nothing of it runs on Node. */
@@ -397,11 +407,13 @@ export function desktopWeb(): string | null {
  * by whether that Rust's folder is there with every target the pin lists (rustup itself lists a folder's own
  * pin as if it were installed). Without a `rust-version`, the pin is kept and the reason is said as before.
  */
-export const RUST_PIN = 'T=$(sed -n \'s/^ *channel *= *"\\([^"]*\\)".*/\\1/p\' rust-toolchain.toml 2>/dev/null; [ -f rust-toolchain ] && head -1 rust-toolchain); D="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$T-$(uname -m | sed s/arm64/aarch64/)-apple-darwin"; H=1; [ -d "$D" ] || H=; for G in $(sed -n \'s/^ *targets *= *\\[\\(.*\\)\\].*/\\1/p\' rust-toolchain.toml 2>/dev/null | tr -d \'" \' | tr \',\' \' \'); do [ -d "$D/lib/rustlib/$G" ] || H=; done; if [ -n "$T" ] && [ -z "$H" ]; then export RUSTUP_TOOLCHAIN=stable; echo "[it asks for Rust $T, which this Mac does not have; its own Cargo.toml says an older Rust is enough, so this Mac\'s is used]"; fi';
+export const RUST_PIN = 'P=$(find . -maxdepth 4 -name node_modules -prune -o \\( -name rust-toolchain.toml -o -name rust-toolchain \\) -print 2>/dev/null | head -1); T=$( [ -n "$P" ] && { sed -n \'s/^ *channel *= *"\\([^"]*\\)".*/\\1/p\' "$P" 2>/dev/null; [ "${P##*.}" = toml ] || head -1 "$P"; } | head -1); D="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$T-$(uname -m | sed s/arm64/aarch64/)-apple-darwin"; H=1; [ -d "$D" ] || H=; for G in $( [ -n "$P" ] && sed -n \'s/^ *targets *= *\\[\\(.*\\)\\].*/\\1/p\' "$P" 2>/dev/null | tr -d \'" \' | tr \',\' \' \'); do [ -d "$D/lib/rustlib/$G" ] || H=; done; S=$(rustc +stable --version 2>/dev/null | awk \'{print $2}\'); O=$(printf \'%s\\n%s\\n\' "$T" "$S" | sort -V | head -1); if [ -n "$T" ] && [ -z "$H" ] && [ -n "$S" ] && { [ "$O" = "$T" ] || [ "${RUST_OLDER_OK:-}" = 1 ]; }; then export RUSTUP_TOOLCHAIN=stable; echo "[it asks for Rust $T, which this Mac does not have; this Mac\'s Rust $S is used: Rust builds code written for an older Rust, and a newer pin is used only where the project says an older Rust is enough]"; fi';
 function withRustPin(dir: string, plan: RunPlan | NoPlan | null): RunPlan | NoPlan | null {
-  if (!plan || 'cannot' in plan || plan.stack !== 'rust' || !(isFile(dir, 'rust-toolchain.toml') || isFile(dir, 'rust-toolchain'))) return plan;
-  if (!/^\s*rust-version\s*=/m.test(read(dir, 'Cargo.toml') ?? '')) return plan;
-  return { ...plan, install: plan.install ? `${RUST_PIN}; ${plan.install}` : null, start: plan.start && plan.kind !== 'page' ? `${RUST_PIN}; ${plan.start}` : plan.start };
+  if (!plan || 'cannot' in plan || !(plan.stack === 'rust' || plan.tools.includes('cargo'))) return plan;
+  if (!sources(dir, (n) => n === 'rust-toolchain.toml' || n === 'rust-toolchain', 4).length) return plan;
+  // A project that says which older Rust is enough may also be built when its pin is newer than this Mac's.
+  const ok = /^\s*rust-version\s*=/m.test(read(dir, 'Cargo.toml') ?? '') ? 'RUST_OLDER_OK=1; ' : '';
+  return { ...plan, install: plan.install ? `${ok}${RUST_PIN}; ${plan.install}` : null, start: plan.start && plan.kind !== 'page' ? `${ok}${RUST_PIN}; ${plan.start}` : plan.start };
 }
 
 function detectRust(dir: string): RunPlan | NoPlan | null {
@@ -487,7 +499,7 @@ function detectBy(dir: string, installed: (tool: string) => boolean, tab: boolea
     const missing = plan.tools.find((t) => !installed(t));
     return missing ? { cannot: `It needs ${missing === 'cargo' ? 'Rust' : missing === 'python3' ? 'Python' : missing === 'go' ? 'Go' : missing === 'node' ? 'Node' : missing}, which is not installed on this Mac.` } : plan;
   };
-  const found = need(withOlderNode(dir, detectNode(dir, installed, tab))) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir, installed)) ?? need(withRustPin(dir, detectRust(dir)));
+  const found = need(withRustPin(dir, withOlderNode(dir, detectNode(dir, installed, tab)))) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir, installed)) ?? need(withRustPin(dir, detectRust(dir)));
   if (found) return found;
   if (isFile(dir, 'index.html')) return { stack: 'page', kind: 'page', why: 'A plain web page (index.html). Its files are shown as they are.', install: null, start: null, pageFolders: [''], tools: [], hint: null };
   const sub = ['public', 'docs', 'site', 'www', 'dist'].find((d) => isFile(join(dir, d), 'index.html'));

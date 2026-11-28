@@ -52,13 +52,16 @@ enum Main {
                 store.start(address, onMac: args.contains("--on-mac"))
                 Task { @MainActor in
                     @MainActor func settled() async -> Trial? {
-                        for _ in 0..<2400 { if let t = store.trials.first, t.state != .working, !t.repairing { return t }; try? await Task.sleep(nanoseconds: 250_000_000) }
+                        let limit = Int(ProcessInfo.processInfo.environment["COOLIMAC_TRY_SECONDS"] ?? "") ?? 600
+                        for _ in 0..<(limit * 4) { if let t = store.trials.first, t.state != .working, !t.repairing { return t }; try? await Task.sleep(nanoseconds: 250_000_000) }
                         return store.trials.first
                     }
                     @MainActor func say(_ t: Trial, _ head: String) {
                         print("\(head): \(t.state.rawValue)"); print("note: \(t.note)")
                         if let card = t.reading { print("reading: \(card.headline)"); card.lines.dropFirst().forEach { print("  \($0)") } }
                         if t.wantsClaude { print("wants claude: yes") }
+                        print("connection time-outs in its output: \(t.output.components(separatedBy: "ETIMEDOUT").count - 1)")
+                        print("last printed: \(t.output.split(separator: "\n").suffix(2).joined(separator: " | ").prefix(300))")
                         print("why: \(t.why)"); print("install: \(t.plan?.install ?? "(none)")"); t.attempts.forEach { print("attempt \($0)") }
                         // A check can ask whether the program has printed a given line yet (COOLIMAC_TRY_LOOK).
                         if let look = ProcessInfo.processInfo.environment["COOLIMAC_TRY_LOOK"] { print("printed \"\(look)\": \(t.output.contains(look) ? "yes" : "no")") }

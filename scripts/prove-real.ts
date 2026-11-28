@@ -254,7 +254,8 @@ try {
     console.log(`   the Database button now reads: ${((await page.locator('[data-db]').first().textContent()) ?? '').trim()}`);
     if (kind !== 'sqlite') {
       await page.locator('[data-db]').first().click(); await page.waitForSelector('.modal [data-sql]');
-      await page.fill('.modal [data-sql]', "create table notes(t text); insert into notes values ('kept in its own database'); select t from notes; select version();");
+      // A database kept for the program is left empty: only its version is asked (paperclip's migration refuses a database that already has tables).
+      await page.fill('.modal [data-sql]', process.env.PROVE_DB_KEEP ? 'select version();' : "create table notes(t text); insert into notes values ('kept in its own database'); select t from notes; select version();");
       await page.locator('.modal [data-sql-run]').click();
       let answer = '';
       for (let i = 0; i < 60; i++) { await sleep(1000); answer = ((await page.textContent('.modal [data-sql-out]')) ?? '').trim(); if (answer && answer !== 'Asking.') break; }

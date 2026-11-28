@@ -417,12 +417,27 @@ enum Detect {
 
     /// A project may pin one exact Rust this Mac does not have while its own Cargo.toml says an older Rust is
     /// enough: then this Mac's Rust is used for it. (The same rule and line as the web app's `RUST_PIN`.)
-    static let rustPin = "T=$(sed -n 's/^ *channel *= *\"\\([^\"]*\\)\".*/\\1/p' rust-toolchain.toml 2>/dev/null; [ -f rust-toolchain ] && head -1 rust-toolchain); D=\"${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$T-$(uname -m | sed s/arm64/aarch64/)-apple-darwin\"; H=1; [ -d \"$D\" ] || H=; for G in $(sed -n 's/^ *targets *= *\\[\\(.*\\)\\].*/\\1/p' rust-toolchain.toml 2>/dev/null | tr -d '\" ' | tr ',' ' '); do [ -d \"$D/lib/rustlib/$G\" ] || H=; done; if [ -n \"$T\" ] && [ -z \"$H\" ]; then export RUSTUP_TOOLCHAIN=stable; echo \"[it asks for Rust $T, which this Mac does not have; its own Cargo.toml says an older Rust is enough, so this Mac's is used]\"; fi"
+    static let rustPin = "P=$(find . -maxdepth 4 -name node_modules -prune -o \\( -name rust-toolchain.toml -o -name rust-toolchain \\) -print 2>/dev/null | head -1); T=$( [ -n \"$P\" ] && { sed -n 's/^ *channel *= *\"\\([^\"]*\\)\".*/\\1/p' \"$P\" 2>/dev/null; [ \"${P##*.}\" = toml ] || head -1 \"$P\"; } | head -1); D=\"${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$T-$(uname -m | sed s/arm64/aarch64/)-apple-darwin\"; H=1; [ -d \"$D\" ] || H=; for G in $( [ -n \"$P\" ] && sed -n 's/^ *targets *= *\\[\\(.*\\)\\].*/\\1/p' \"$P\" 2>/dev/null | tr -d '\" ' | tr ',' ' '); do [ -d \"$D/lib/rustlib/$G\" ] || H=; done; S=$(rustc +stable --version 2>/dev/null | awk '{print $2}'); O=$(printf '%s\\n%s\\n' \"$T\" \"$S\" | sort -V | head -1); if [ -n \"$T\" ] && [ -z \"$H\" ] && [ -n \"$S\" ] && { [ \"$O\" = \"$T\" ] || [ \"${RUST_OLDER_OK:-}\" = 1 ]; }; then export RUSTUP_TOOLCHAIN=stable; echo \"[it asks for Rust $T, which this Mac does not have; this Mac's Rust $S is used: Rust builds code written for an older Rust, and a newer pin is used only where the project says an older Rust is enough]\"; fi"
+    /// What the app put in front of a plan's own command (a Rust pin set aside, an older Node), so that a start
+    /// command the person gives instead keeps it. (The same as the web app's `keptPrefix`.)
+    static func keptPrefix(_ planned: String?) -> String {
+        let c = planned ?? ""
+        var rest = Substring(c)
+        var out = ""
+        if let r = c.range(of: rustPin) {
+            out = (c[..<r.lowerBound].hasSuffix("RUST_OLDER_OK=1; ") ? "RUST_OLDER_OK=1; " : "") + rustPin + "; "
+            rest = c[r.upperBound...].dropFirst(2)
+        }
+        if rest.hasPrefix("A=arm64; "), let end = rest.range(of: "export PATH=\"$N/bin:$PATH\"; ") { out += rest[..<end.upperBound] }
+        return out
+    }
+
     private static func withRustPin(_ dir: URL, _ found: Detection?) -> Detection? {
-        guard case .plan(var plan)? = found, plan.stack == "rust", isFile(dir, "rust-toolchain.toml") || isFile(dir, "rust-toolchain"),
-              matches("^\\s*rust-version\\s*=", read(dir, "Cargo.toml") ?? "", [.anchorsMatchLines]) else { return found }
-        plan.install = plan.install.map { "\(rustPin); \($0)" }
-        if plan.kind != "page" { plan.start = plan.start.map { "\(rustPin); \($0)" } }
+        guard case .plan(var plan)? = found, plan.stack == "rust" || plan.tools.contains("cargo"),
+              !sources(dir, depth: 4, { $0 == "rust-toolchain.toml" || $0 == "rust-toolchain" }).isEmpty else { return found }
+        let ok = matches("^\\s*rust-version\\s*=", read(dir, "Cargo.toml") ?? "", [.anchorsMatchLines]) ? "RUST_OLDER_OK=1; " : ""
+        plan.install = plan.install.map { "\(ok)\(rustPin); \($0)" }
+        if plan.kind != "page" { plan.start = plan.start.map { "\(ok)\(rustPin); \($0)" } }
         return .plan(plan)
     }
 
@@ -509,7 +524,7 @@ enum Detect {
             let name = missing == "cargo" ? "Rust" : missing == "python3" ? "Python" : missing == "go" ? "Go" : missing == "node" ? "Node" : missing
             return .cannot("It needs \(name), which is not installed on this Mac.")
         }
-        if let found = need(withOlderNode(dir, detectNode(dir, installed, tab))) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir, installed)) ?? need(withRustPin(dir, detectRust(dir))) { return found }
+        if let found = need(withRustPin(dir, withOlderNode(dir, detectNode(dir, installed, tab)))) ?? need(detectPython(dir, installed)) ?? need(detectGo(dir, installed)) ?? need(withRustPin(dir, detectRust(dir))) { return found }
         if isFile(dir, "index.html") { return .plan(RunPlan(stack: "page", kind: "page", why: "A plain web page (index.html). Its files are shown as they are.", install: nil, start: nil, pageFolders: [""], tools: [], hint: nil)) }
         if let sub = ["public", "docs", "site", "www", "dist"].first(where: { isFile(dir.appendingPathComponent($0), "index.html") }) {
             return .plan(RunPlan(stack: "page", kind: "page", why: "A plain web page, in its \(sub) folder. Its files are shown as they are.", install: nil, start: nil, pageFolders: [sub], tools: [], hint: nil))

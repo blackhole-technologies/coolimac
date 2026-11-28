@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { join, sep } from 'node:path';
 import { ctx } from './context.ts';
 import { HttpError } from './teams.ts';
-import { detect, type NoPlan, type RunPlan } from './detect.ts';
+import { detect, type NoPlan, type RunPlan, keptPrefix } from './detect.ts';
 import { dockerLanguages, runInDocker } from './dockerlang.ts';
 import { recordDatabase, recordEdit, recordOutcome, recordStartWith, versionOf, workingVersion, type RunVersion } from './records.ts';
 import { answers, pageHost, archive, download, githubApi, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun, emptyTrash } from './native.ts';
@@ -617,7 +617,7 @@ export async function wakeTrial(teamId: number, uuid: string, command?: string):
   if (!existsSync(join(nativeDir(trial.uuid), 'src'))) throw new HttpError(410, 'Its files are no longer there. Remove it and try it again.');
   const project = projectOf(trial);
   const worked = detect(project, installed, !trial.on_mac);
-  const plan: RunPlan | null = command ? { stack: (trial.stack ?? 'node') as RunPlan['stack'], kind: 'server', why: trial.why ?? '', install: null, start: command, pageFolders: [], tools: trial.tools ?? [], hint: null } : 'cannot' in worked ? null : worked;
+  const plan: RunPlan | null = command ? { stack: (trial.stack ?? 'node') as RunPlan['stack'], kind: 'server', why: trial.why ?? '', install: null, start: `${keptPrefix((trial.plan as RunPlan | undefined)?.start ?? (trial.plan as RunPlan | undefined)?.install)}${command}`, pageFolders: [], tools: trial.tools ?? [], hint: null } : 'cannot' in worked ? null : worked;
   if (!plan || !plan.start) throw new HttpError(422, 'There is nothing to start for it.');
   if (command) recordStartWith(trial, command);
   setTrial(trial.id, { state: 'building', urls: [], note: command ? `Starting it with: ${command}` : 'Waking.', ...(command ? { kind: 'server' as const, why: `Started with a command of your own: ${command}` } : {}) });
