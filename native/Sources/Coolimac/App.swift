@@ -457,6 +457,8 @@ struct Detail: View {
                     } else {
                         DisclosureGroup(card.headline + (card.stopped && trial.readOK ? "; you said to run it anyway" : "")) { lines }
                             .foregroundStyle(colour).padding(.horizontal, 10).padding(.bottom, 6).accessibilityIdentifier("reading")
+                            // Read out by a screen reader (and by the window check) as the card's own headline.
+                            .accessibilityLabel(card.headline + (card.stopped && trial.readOK ? "; you said to run it anyway" : ""))
                     }
                 }
                 if !trial.seenNote.isEmpty { Text(trial.seenNote).font(.callout).foregroundStyle(.orange).padding(.horizontal, 10).padding(.bottom, 6).accessibilityIdentifier("seen") }

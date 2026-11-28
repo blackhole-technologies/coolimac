@@ -187,6 +187,21 @@ try {
     }
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   }
+  // PROVE_TERM="<command>": open the repository's Terminal in the page, type the command and Enter as a person would,
+  // wait PROVE_TERM_WAIT seconds (default 60), then read what the terminal shows and picture it.
+  if (process.env.PROVE_TERM && (await page.locator('[data-terminal]').count())) {
+    await page.locator('[data-terminal]').first().click();
+    await page.waitForSelector('[data-term] .xterm', { timeout: 30000 });
+    await sleep(3000);
+    await page.locator('[data-term] .xterm').click();
+    await page.keyboard.type(process.env.PROVE_TERM, { delay: 20 });
+    await page.keyboard.press('Enter');
+    await sleep(Number(process.env.PROVE_TERM_WAIT ?? 60) * 1000);
+    const shown = ((await page.locator('[data-term] .xterm-rows').textContent()) ?? '').replace(/\s+/g, ' ').trim();
+    console.log(`   the Terminal, after typing "${process.env.PROVE_TERM}", shows: ${shown.slice(-700)}`);
+    await page.locator('[data-term]').screenshot({ path: join(shots, `real-terminal-${repos[0]!.replace(/[^A-Za-z0-9]+/g, '-')}.png`) });
+    await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+  }
   // PROVE_EDIT="<file>|<text>": in the page's Files, every line of <file> that contains <text> is taken out and the
   // file saved, as a person would; the change goes into the repository's run record and is put back on its next try.
   if (process.env.PROVE_EDIT && (await page.locator('[data-edit-files]').count())) {

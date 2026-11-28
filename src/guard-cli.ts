@@ -26,6 +26,13 @@ async function answer(req: Request): Promise<unknown> {
   const cause = nameCause(req.log, /thirty minutes/.test(req.ended));
   const out = { cause: cause.plain, curable: cause.curable, id: cause.id };
   if (!cause.curable) return out;
+  // A package its build names as missing is simply added, with the project's own package tool and no AI, as the web
+  // app does (guard.ts, before propose()).
+  const olderNode = olderNodePart(req.plan.install ?? '') || olderNodePart(req.plan.start ?? '');
+  const missing = cause.id === 'missing-package' && req.plan.stack === 'node' ? /Cannot find (?:module|package) '((?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*)'/.exec(req.log)?.[1] : undefined;
+  if (missing && req.plan.install && !req.plan.install.includes(` ${missing}`)) {
+    return { ...out, change: { reason: `Its build could not find the package ${missing}, which its own package list leaves out; it is added.`, install: `${req.plan.install} && ${olderNode}npm install --no-save --no-audit --no-fund ${missing}`, tools: req.plan.tools } };
+  }
   // Under the test runner the real Claude is never asked; a stand-in can be named with COOLIMAC_CLAUDE.
   const ai = req.ai && claudePath() !== null && !((process.env.NODE_TEST_CONTEXT || process.env.COOLIMAC_GITHUB_API) && !process.env.COOLIMAC_CLAUDE);
   if (!ai) return { ...out, refused: 'working out another way to run it needs the AI, which is off' };

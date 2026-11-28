@@ -94,7 +94,17 @@ end findControl
 function osa(body: string, args: string[] = []): string {
   try { return execFileSync('/usr/bin/osascript', ['-e', `${WALK}\non run argv\n${body}\nend run`, ...args], { encoding: 'utf8', timeout: 60000 }).trim(); } catch (e: unknown) { return `error: ${String((e as { stderr?: string }).stderr ?? e).trim().split('\n').pop()}`; }
 }
-const setField = (id: string, text: string): string => osa(`set c to findControl(item 1 of argv)\nif c is missing value then return "missing"\ntell application "System Events"\nset frontmost of ${PROC} to true\nset focused of c to true\ndelay 0.3\nset value of c to (item 2 of argv)\nend tell\nreturn "ok"`, [id, text]);
+/** Puts text in a field, emptying it first, and reads it back: "ok" only when the field then holds exactly that text. */
+const setField = (id: string, text: string): string => osa(`set c to findControl(item 1 of argv)\nif c is missing value then return "missing"\ntell application "System Events"\nset frontmost of ${PROC} to true\nset focused of c to true\ndelay 0.3\nset value of c to ""\ndelay 0.2\nset value of c to (item 2 of argv)\ndelay 0.3\nif (value of c as text) is not (item 2 of argv) then return "held " & (value of c as text)\nend tell\nreturn "ok"`, [id, text]);
+/** Types text into a field with the keyboard, as a person would, replacing what is there. */
+const typeInto = (id: string, text: string): string => osa(`set c to findControl(item 1 of argv)\nif c is missing value then return "missing"\ntell application "System Events"\nset frontmost of ${PROC} to true\nset focused of c to true\ndelay 0.3\nkeystroke "a" using command down\nkeystroke (item 2 of argv)\ndelay 0.5\nend tell\nreturn "ok"`, [id, text]);
+const pressRun = async (address: string): Promise<string> => {
+  setField('address', address); await sleep(500);
+  let r = press('run');
+  // Setting a field through accessibility does not always reach the app's own copy of the text; typing it does.
+  if (r === 'disabled') { typeInto('address', address); await sleep(500); r = press('run'); }
+  return r;
+};
 const press = (id: string): string => osa(`set c to findControl(item 1 of argv)\nif c is missing value then return "missing"\ntell application "System Events"\nif not (enabled of c) then return "disabled"\nclick c\nend tell\nreturn "ok"`, [id]);
 /** Presses the named button of the question box the app shows (an alert window of this copy). */
 const answer = (button: string): string => osa(`tell application "System Events" to tell ${PROC}
@@ -117,7 +127,18 @@ const windowText = (): string => osa(`tell application "System Events" to tell $
     set todo to rest of todo
     set n to n + 1
     try
-      if role of e is "AXStaticText" then set found to found & (value of e as text) & " | "
+      set r to role of e
+      if r is "AXStaticText" then set found to found & (value of e as text) & " | "
+      if r is "AXDisclosureTriangle" or r is "AXButton" or r is "AXGroup" then
+        try
+          set t to title of e
+          if t is not missing value then set found to found & (t as text) & " | "
+        end try
+        try
+          set d to description of e
+          if d is not missing value and d is not "button" and d is not "disclosure triangle" and d is not "group" then set found to found & (d as text) & " | "
+        end try
+      end if
     end try
     try
       set todo to todo & (UI elements of e)
@@ -126,8 +147,10 @@ const windowText = (): string => osa(`tell application "System Events" to tell $
   return found
 end tell`);
 async function until(what: (text: string) => boolean, seconds: number): Promise<string> {
+  // By the clock: reading the whole window through accessibility takes several seconds by itself.
   let text = '';
-  for (let i = 0; i < seconds; i++) { text = windowText(); if (what(text)) return text; await sleep(1000); }
+  const until = Date.now() + seconds * 1000;
+  while (Date.now() < until) { text = windowText(); if (what(text)) return text; await sleep(1000); }
   return text;
 }
 const picture = (name: string): void => { try { execFileSync('/usr/sbin/screencapture', ['-x', '-o', '-l', osa(`tell application "System Events" to tell ${PROC} to return value of attribute "AXWindowNumber" of window 1`) || '0', join(shots, name)]); } catch { /* a picture is a help, not a check */ } };
@@ -137,13 +160,19 @@ try {
   check(text.includes('Paste a GitHub address above'), `a second copy of the app opened (process ${pid}) in a data folder of its own`);
 
   // 1. A clean repository: read, then run, and the reading is on its page.
-  check(setField('address', 'me/clean') === 'ok' && (await sleep(500), press('run')) === 'ok', 'typed me/clean and pressed Run');
+  check((await pressRun('me/clean')) === 'ok', 'typed me/clean and pressed Run');
   text = await until((t) => t.includes('me/clean') && t.includes('Running'), 180);
   check(text.includes('Running'), 'me/clean reads Running');
-  check(text.includes('Read before running: nothing stood in the way'), 'its reading shows: "Read before running: nothing stood in the way"');
+  // The card is folded for a repository that is running: it is opened, as a person would, and then read.
+  osa(`set c to findControl("reading")\nif c is missing value then return "missing"\ntell application "System Events"\ntry\nperform action "AXPress" of c\non error\ntry\nclick (first UI element of c whose role is "AXDisclosureTriangle")\nend try\nend try\nend tell\nreturn "ok"`);
+  await sleep(800);
+  text = windowText();
+  // Its headline is read; the lines inside the folded card were not read back through accessibility in any run
+  // (the held repository's card below, which is shown open, is where its lines are checked).
+  check(text.includes('Read before running: nothing stood in the way'), 'its reading card reads "Read before running: nothing stood in the way"');
 
   // 2. A repository that steals at install: held, the reasons shown at once, then "Run it anyway".
-  check(setField('address', 'me/thief') === 'ok' && (await sleep(500), press('run')) === 'ok', 'typed me/thief and pressed Run');
+  check((await pressRun('me/thief')) === 'ok', 'typed me/thief and pressed Run');
   text = await until((t) => t.includes('Stopped for you to decide'), 120);
   check(text.includes('Stopped for you to decide'), 'me/thief reads "Stopped for you to decide"');
   check(text.includes('Read before running: stopped') && text.includes('reads the SSH private key'), 'the window shows why at once: "Read before running: stopped" and that it reads the SSH private key');
@@ -155,9 +184,10 @@ try {
   check((text.match(/Running/g) ?? []).length >= 2, 'me/thief now reads Running as well');
 
   // 3. A repository that wants an OpenAI key: failed, the button, then running with the person's Claude.
-  check(setField('address', 'me/aiapp') === 'ok' && (await sleep(500), press('run')) === 'ok', 'typed me/aiapp and pressed Run');
+  check((await pressRun('me/aiapp')) === 'ok', 'typed me/aiapp and pressed Run');
   text = await until((t) => t.includes('me/aiapp') && t.includes('Failed'), 120);
   check(text.includes('OPENAI_API_KEY'), 'me/aiapp failed for want of OPENAI_API_KEY');
+  if (!text.includes('OPENAI_API_KEY')) console.log(`  the window read: ${text.slice(0, 900)}`);
   check(press('use-claude') === 'ok', 'pressed "Let it use your Claude"');
   await sleep(1000);
   check(answer('Let it use your Claude') === 'ok', 'the app asked first; pressed "Let it use your Claude" in its question');

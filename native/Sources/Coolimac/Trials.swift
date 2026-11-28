@@ -607,6 +607,27 @@ final class TrialStore: ObservableObject {
     }
 
     /// A server is up when its own port answers, or when any port it opened answers (a program that ignores $PORT).
+    /// What a development server prints when its build of the page has failed, and when it has worked.
+    private static let buildFailedPattern = "webpack: Failed to compile\\.|(^|\\n)Failed to compile\\.\\s*(\\n|$)"
+    private static let buildWorkedPattern = "webpack: Compiled successfully|Compiled successfully|compiled successfully|ready in \\d+|Local:\\s+http"
+    /// Waits for a started development server's own verdict on its build: the reason when it failed, nil when it
+    /// worked or said nothing in time (half a minute; seven minutes for webpack's old server, which says it is
+    /// serving long before its first build ends).
+    private func buildFailed(_ id: String) async -> String? {
+        let began = Date()
+        while true {
+            guard let t = trials.first(where: { $0.id == id }) else { return nil }
+            let since = t.output.range(of: "[starting]", options: .backwards).map { String(t.output[$0.lowerBound...]) } ?? t.output
+            if since.range(of: TrialStore.buildFailedPattern, options: .regularExpression) != nil {
+                let lines = since.replacingOccurrences(of: "\u{1b}\\[[0-9;]*m", with: "", options: .regularExpression).split(separator: "\n").filter { $0.range(of: "ERROR in|Module (build failed|not found)|Cannot find|Error:", options: .regularExpression) != nil }.prefix(3).joined(separator: " | ")
+                return "It started, but its own build of the page failed, so the page would be empty. \(lines)"
+            }
+            let limit: TimeInterval = since.contains("webpack output is served from") ? 420 : 30
+            if since.range(of: TrialStore.buildWorkedPattern, options: .regularExpression) != nil || Date().timeIntervalSince(began) > limit { return nil }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
     private func waitForServer(_ id: String, _ started: Engine.Started) async {
         var startedAt: Date?
         for i in 0..<1800 {
@@ -614,6 +635,17 @@ final class TrialStore: ObservableObject {
             var port: Int? = Engine.answers(port: started.port) ? started.port : nil
             if port == nil && i % 3 == 2 { port = Engine.listening(started.process).map(\.port).first { Engine.answers(port: $0) } }
             if let port {
+                // A development server answers on its port even when its own build of the page has failed, and
+                // then shows an empty page (Doodle3D-Transform: "webpack: Failed to compile"). Its own verdict is
+                // waited for; a failed build is a failure, so that it is repaired or said plainly, and never
+                // recorded as a way that works. (The same as the web app's guard.)
+                if trials.first(where: { $0.id == id })?.plan?.kind == "server", let failed = await buildFailed(id) {
+                    Engine.stop(started.process)
+                    processes[id] = nil
+                    update(id) { $0.state = .failed; $0.port = nil; $0.note = failed }
+                    return
+                }
+                guard exists(id) else { Engine.stop(started.process); return }
                 let wide = Engine.listening(started.process).contains { $0.wide }
                 update(id) {
                     $0.state = .running; $0.port = port
