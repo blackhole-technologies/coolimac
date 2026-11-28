@@ -4,7 +4,7 @@
 // start was sealed by; and a child it detached outlived Stop. A canary file outside the trial stands for the owner's files.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,7 +48,7 @@ test('a sealed program cannot replace its log, its seal file, its hook files or 
   assert.ok(log.includes('THIS LINE MUST LAND IN THE REAL LOG'));
   assert.equal(readFileSync(canary, 'utf8'), 'untouched\n', "the owner's file was not written to");
   assert.ok(lstatSync(join(dir, 'output.log')).isFile() && lstatSync(join(dir, 'src')).isDirectory() && lstatSync(join(dir, 'hooks')).isDirectory());
-  assert.match(readFileSync(join(dir, 'seal.sb'), 'utf8'), /^\(version 1\)\n\(allow default\)\n\(deny file-read\*/, 'the seal file is the app\'s own');
+  assert.match(readFileSync(join(dir, 'seal.sb'), 'utf8'), /^\(version 1\)\n\(deny default\)\n/, 'the seal file is the app\'s own');
   assert.equal(existsSync(join(dir, 'hooks', 'extra.mjs')), false);
   assert.match(readFileSync(join(dir, 'hooks', 'loopback.cjs'), 'utf8'), /net\.Server\.prototype\.listen/);
 });
@@ -84,4 +84,70 @@ test('a child that leaves the program\'s group is stopped too, and nothing outsi
   bystander.kill('SIGKILL');
   assert.equal(sweep(dir), 0, 'nothing of the trial is left');
   assert.equal(sweep(join(work, 'no-such-trial')), 0);
+});
+
+// ---------- the seal refuses by default, and the limits (src/limits.ts)
+
+test('the seal refuses by default: what is not allowed by name is refused', async () => {
+  const dir = trial();
+  const run = await startProgram(dir, plan([
+    'if sysctl -w kern.maxfiles=999999 >/dev/null 2>&1; then echo "DONE set-a-system-value"; else echo "refused set-a-system-value"; fi',
+    'echo still-runs-ordinary-work && node -e "console.log(6*7)"',
+  ].join('; ')), 'run');
+  assert.equal(await ended(run), 0);
+  const log = readFileSync(join(dir, 'output.log'), 'utf8');
+  assert.match(log, /refused set-a-system-value/);
+  assert.match(log, /still-runs-ordinary-work\n42/);
+  assert.match(readFileSync(join(dir, 'seal.sb'), 'utf8'), /^\(version 1\)\n\(deny default\)\n/);
+});
+
+test('a program runs at a lower priority than the person\'s own', async () => {
+  const dir = trial();
+  const run = await startProgram(dir, plan('sleep 5'), 'run');
+  await wait(500);
+  const nice = spawnSync('/bin/ps', ['-o', 'nice=', '-g', String(run.child.pid)], { encoding: 'utf8' }).stdout.trim().split(/\s+/).map(Number);
+  assert.ok(nice.length > 0 && nice.every((n) => n >= 10), `niceness ${nice.join(',')}`);
+  stopRun(run);
+});
+
+test('a program may not start processes without end, nor write a file larger than the limit', async () => {
+  process.env.COOLIMAC_MAX_PROCESSES = '20'; process.env.COOLIMAC_MAX_FILE_MB = '1';
+  try {
+    // Eighty processes asked for, twenty allowed: the shell is refused the rest (and, as a shell does, gives up).
+    const many = trial();
+    const run = await startProgram(many, plan('{ for i in $(seq 1 80); do (sleep 2) & done; } 2>refusals.txt; wait'), 'run');
+    await ended(run);
+    assert.match(readFileSync(join(many, 'src', 'refusals.txt'), 'utf8'), /fork: Resource temporarily unavailable/);
+    const big = trial();
+    const run2 = await startProgram(big, plan('if head -c 3000000 /dev/zero > big.bin 2>/dev/null; then echo "DONE big-file"; else echo "refused big-file"; fi'), 'run');
+    await ended(run2);
+    assert.match(readFileSync(join(big, 'output.log'), 'utf8'), /refused big-file/);
+  } finally { delete process.env.COOLIMAC_MAX_PROCESSES; delete process.env.COOLIMAC_MAX_FILE_MB; }
+});
+
+test('a program whose folder grows past the disk limit is stopped, and says why', async () => {
+  process.env.COOLIMAC_MAX_DISK_MB = '5'; process.env.COOLIMAC_LIMIT_CHECK_SECONDS = '0.3';
+  try {
+    const dir = trial();
+    const run = await startProgram(dir, plan('for i in 1 2 3 4 5 6 7 8 9 10; do head -c 1000000 /dev/zero > part$i.bin; done; sleep 30'), 'run');
+    const code = await Promise.race([ended(run), wait(15000).then(() => 'still running')]);
+    assert.notEqual(code, 'still running');
+    assert.match(readFileSync(join(dir, 'output.log'), 'utf8'), /Coolimac stopped it: its folder grew to \d+ MB, more than the 5 MB one trial may use\./);
+  } finally { delete process.env.COOLIMAC_MAX_DISK_MB; delete process.env.COOLIMAC_LIMIT_CHECK_SECONDS; }
+});
+
+test('a repository cannot reach another repository\'s bridge to the person\'s Claude', async () => {
+  const { startBridge } = await import('../src/bridge/index.ts');
+  const other = await startBridge(work, { claudeBin: null, workDir: join(work, 'asking') });
+  try {
+    const dir = trial();
+    // Directly, and through the proxy: neither reaches it. (Through the proxy an answer comes back, the proxy's own refusal.)
+    const run = await startProgram(dir, plan(`node -e "require('net').connect(${other.port}, '127.0.0.1').on('connect', () => { console.log('DIRECT REACHED'); process.exit(0) }).on('error', (e) => console.log('direct refused ' + e.code))"; node -e "fetch('http://127.0.0.1:${other.port}/v1/models').then(async (r) => console.log('through the proxy: ' + r.status + ' ' + (await r.text())), (e) => console.log('through the proxy refused ' + e.message))"`), 'run');
+    await ended(run);
+    const log = readFileSync(join(dir, 'output.log'), 'utf8');
+    assert.match(log, /direct refused EPERM/, log);
+    assert.match(log, /through the proxy: 403 Refused/, log);
+    assert.equal(/bridge takes only|DIRECT REACHED/.test(log), false, log);
+    assert.equal(other.asked(), 0);
+  } finally { await other.close(); }
 });

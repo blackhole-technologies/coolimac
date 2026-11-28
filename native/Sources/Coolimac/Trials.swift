@@ -40,6 +40,10 @@ struct Trial: Identifiable {
     var repairing = false
     /// Said when it has asked, while running, for an internet name the reading of its code did not expect.
     var seenNote = ""
+    /// It failed for want of an OpenAI or Anthropic key: it could use the person's Claude instead.
+    var wantsClaude = false
+    /// The person has let it use their Claude (Bridge, Reader.swift).
+    var usesClaude = false
 
     /// Whether it has been given a SQLite database of its own (a file in its folder).
     /// Which database it has been given: sqlite, postgres or mysql.
@@ -358,6 +362,7 @@ final class TrialStore: ObservableObject {
             update(id) { $0.repairing = true; $0.note = "\(ended) Working out another way to run it." }
             let answer = await Guard.repair(repo: now.repo, plan: plan, log: String(now.output.suffix(16_000)), ended: ended, tried: tried, project: dir)
             guard exists(id) else { return }
+            if answer?.id == "needs-key", ended.range(of: "OPENAI|ANTHROPIC|CLAUDE|LLM|AI_API", options: [.regularExpression, .caseInsensitive]) != nil || (answer?.cause.range(of: "OPENAI|ANTHROPIC|CLAUDE|LLM|AI_API", options: [.regularExpression, .caseInsensitive]) != nil && answer?.id == "needs-key"), !now.usesClaude { update(id) { $0.wantsClaude = true } }
             update(id) { $0.repairing = false; $0.note = ended; $0.attempts.append("\(n). \(how): \(ended.prefix(220))\(answer.map { " \($0.cause)" } ?? "")") }
             guard n < 3, let change = answer?.change else {
                 if let none = answer?.none { update(id) { $0.note = "\($0.note) No other way to run it was found (\(none))." } }
@@ -454,6 +459,20 @@ final class TrialStore: ObservableObject {
                 guard let t = trials.first(where: { $0.id == id }), t.state == .running else { return }
                 if let line = await Guard.seen(Egress.asked(key), read: t.reading?.hosts ?? []) { update(id) { $0.seenNote = line } }
             }
+        }
+    }
+
+    /// Lets a repository use the person's Claude in place of its own AI key, and starts it again that way: it is
+    /// given a bridge of its own, reachable only by it. It still runs inside the seal.
+    func useClaude(_ id: String) {
+        guard let trial = trials.first(where: { $0.id == id }), trial.state != .held, trial.state != .working, let plan = trial.plan else { return }
+        if let p = processes[id] { Engine.stop(p); processes[id] = nil }
+        guard Bridge.start(folder(id)) != nil else { update(id) { $0.note = "Your Claude could not be lent to it: the bridge did not start (it needs Node on this Mac)." }; return }
+        update(id) { $0.usesClaude = true; $0.wantsClaude = false; $0.state = .working; $0.port = nil; $0.note = "Starting it again, using your Claude in place of its own AI key." }
+        let dir = project(trial)
+        Task {
+            do { try await startRepairing(id, dir, plan, description: nil) }
+            catch { update(id) { $0.state = .failed; $0.note = error.localizedDescription } }
         }
     }
 

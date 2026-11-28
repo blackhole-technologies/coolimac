@@ -111,6 +111,43 @@ function withOlderNode(dir: string, plan: RunPlan | NoPlan | null): RunPlan | No
   return { ...plan, why: `${plan.why} It is an old project, so Node ${m} is fetched for it and used instead of this Mac's.`, install: plan.install ? `${get}; { ${plan.install}; }` : null, start: plan.start ? `${get}; ${plan.start}` : null };
 }
 
+const ELECTRON_TOOLS = ['electron', 'electron-vite', 'electron-forge', '@electron-forge/cli', 'electron-builder'];
+/**
+ * The package of a Node repository that Electron runs (GitTube's rule, apps/server/src/detect/index.ts, read): the
+ * folder a script hands to `electron` (genoffice's `electron apps/shell`), else the top when it has a main script and
+ * Electron, else a workspace package that has both, the one with a product name first. Null when it is not Electron's.
+ */
+export function electronAppDir(dir: string, pkg: Pkg): string | null {
+  type P = Pkg & { productName?: string; workspaces?: string[] | { packages?: string[] } };
+  const p = pkg as P;
+  const readP = (rel: string): P | null => { try { return JSON.parse(read(join(dir, rel), 'package.json') ?? 'null') as P | null; } catch { return null; } };
+  const usesElectron = (x: P): boolean => ELECTRON_TOOLS.some((t) => t in { ...x.dependencies, ...x.devDependencies });
+  for (const body of Object.values(p.scripts ?? {}).sort()) {
+    const m = /(?:^|[\s&|;(])electron\s+(?!-)([^\s&|;)]+)/.exec(body);
+    if (!m) continue;
+    const target = m[1]!.replace(/^\.\//, '').replace(/\/$/, '') || '.';
+    if (readP(target)?.main) return target;
+  }
+  if (p.main && usesElectron(p)) return '.';
+  const globs = Array.isArray(p.workspaces) ? p.workspaces : p.workspaces?.packages ?? [];
+  const found: Array<{ rel: string; named: boolean }> = [];
+  for (const g of globs) {
+    const parent = /^([^*]+)\/\*$/.exec(g)?.[1];
+    if (!parent) continue;
+    let names: string[] = [];
+    try { names = readdirSync(join(dir, parent)).sort(); } catch { /* a workspace folder that is not there */ }
+    for (const name of names) {
+      const rel = `${parent}/${name}`;
+      const app = readP(rel);
+      let viteConfig = false;
+      try { viteConfig = readdirSync(join(dir, rel)).some((f) => /^electron\.vite\.config\./.test(f)); } catch { /* not a folder */ }
+      if (app?.main && (usesElectron(app) || viteConfig)) found.push({ rel, named: !!app.productName });
+    }
+  }
+  found.sort((a, b) => Number(b.named) - Number(a.named)); // stable: among equals, the first by name
+  return found[0]?.rel ?? null;
+}
+
 function detectNode(dir: string, installed: (tool: string) => boolean, tab: boolean): RunPlan | NoPlan | null {
   const raw = read(dir, 'package.json');
   if (raw === null) return null;
@@ -151,7 +188,10 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
   const run = (s: string): string => `${PRE}${pm === 'pnpm' ? 'pnpm --config.verify-deps-before-run=false' : pm} run ${s}`;
   // npm hands a script only the arguments after `--`; the others pass them straight on.
   const runWith = (s: string, args: string): string => `${run(s)} ${pm === 'npm' ? '-- ' : ''}${args}`;
-  const tools = pm === 'npm' || borrowed ? ['node'] : ['node', pm];
+  // A Node project with a part written in Rust (genoffice's Sheets) builds that part with cargo, which the seal
+  // must then let it find.
+  const rustPart = installed('cargo') && sources(dir, (n) => n === 'Cargo.toml', 5).length > 0;
+  const tools = [...(pm === 'npm' || borrowed ? ['node'] : ['node', pm]), ...(rustPart ? ['cargo'] : [])];
   const base = { stack: 'node' as const, pageFolders: [], tools, hint: null };
   if (tab && fitsTab(dir, pkg, deps)) return { ...base, tools: ['node'], kind: 'tab', why: 'A small front-end project (Vite). It runs in the browser tab: its files are prepared as the browser asks for them, nothing is installed into it, and the packages it uses come from one store shared by every repository.', install: null, start: TAB_START };
 
@@ -159,6 +199,16 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
   // A project whose way of starting launches Tauri is a desktop app with a window of its own (cc-switch).
   const first = ['start', 'dev', 'serve', 'preview'].find((s) => scripts[s]);
   if (first && /(^|[\s&|;/])tauri(\s|$)/.test(body(first))) return { cannot: 'It is a desktop app that opens its own window (Tauri), not a page or a tool you type to. It needs to be installed on your own machine.' };
+  // An Electron desktop app is run the way GitTube runs it: its own main code under GitTube's desktop-web, which
+  // stands in for Electron, and its windows as a page (genoffice: its page alone stopped on `window.desktop`,
+  // which Electron's part supplies). It is built first: its main script and its pages are build output.
+  const electron = desktopWeb() ? electronAppDir(dir, pkg) : null;
+  if (electron !== null && /^[\w./-]+$/.test(electron)) {
+    const build = scripts['build:all'] ? 'build:all' : scripts.build ? 'build' : null;
+    const own = electron !== '.' ? (JSON.parse(read(join(dir, electron), 'package.json') ?? '{}') as Pkg).scripts?.build : undefined;
+    const built = build ? ` && ${run(build)}` : own ? ` && (cd ${electron} && ${run('build')})` : '';
+    return { ...base, kind: 'server', why: "A desktop app built on Electron. Its windows are shown as a page: its own main code runs under GitTube's desktop-web, which stands in for Electron.", install: `${install}${built}`, start: `node "$COOLIMAC_DESKTOP_WEB" --app ${electron}` };
+  }
   const uses = (name: string, s: string): boolean => new RegExp(`(^|[\\s&|;/])${name}(\\s|$)`).test(body(s)) || name in deps;
   const flags = (s: string): string | null => {
     // Only a script that itself runs Vite takes Vite's options: a project can list Vite and still start with a

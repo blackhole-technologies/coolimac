@@ -14,6 +14,12 @@ import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { ctx } from './context.ts';
 import { closeEgress, proxyEnv, startEgress } from './egress.ts';
+import { guardLimits, limitsPrefix, NICENESS } from './limits.ts';
+import { bridgeEnv, bridgeFor, closeBridge } from './bridge/index.ts';
+
+/** The folders of repositories the person has let use their Claude (tryrepo.ts sets this from the trial's record). Kept here, never in the repository's own folder, so a repository cannot grant it to itself. */
+const usesClaude = new Set<string>();
+export function allowClaude(dir: string, on: boolean): void { let real: string; try { real = realpathSync(dir); } catch { return; } if (on) usesClaude.add(real); else { usesClaude.delete(real); closeBridge(real); } }
 import { desktopWeb, storeFetch, type RunPlan } from './detect.ts';
 
 function root(): string { return join(ctx().dataDir, 'native'); }
@@ -36,10 +42,20 @@ export async function download(owner: string, repo: string, ref: string, dir: st
   const src = join(dir, 'src');
   mkdirSync(src, { recursive: true, mode: 0o700 });
   const exact = /^[0-9a-f]{40}$/.test(ref);
-  const res = await fetch(`${githubDownloads()}/${owner}/${repo}/tar.gz/${exact ? ref : `refs/heads/${encodeURIComponent(ref)}`}`, { signal: AbortSignal.timeout(120000) });
-  if (!res.ok || !res.body) throw new Error(`GitHub answered ${res.status} for the download.`);
+  // A large repository takes minutes to arrive (storytold/artcraft-services is 778 MB): the download is stopped only
+  // when nothing has arrived for a minute, not after a fixed time.
+  const stalled = new AbortController();
+  let timer = setTimeout(() => stalled.abort(new Error('The download stopped: nothing arrived from GitHub for a minute.')), 60_000);
+  const alive = (): void => { clearTimeout(timer); timer = setTimeout(() => stalled.abort(new Error('The download stopped: nothing arrived from GitHub for a minute.')), 60_000); };
+  const res = await fetch(`${githubDownloads()}/${owner}/${repo}/tar.gz/${exact ? ref : `refs/heads/${encodeURIComponent(ref)}`}`, { signal: stalled.signal });
+  if (!res.ok || !res.body) { clearTimeout(timer); throw new Error(`GitHub answered ${res.status} for the download.`); }
   const archive = join(dir, 'download.tar.gz');
-  await new Promise<void>((done, fail) => { const out = createWriteStream(archive); out.on('error', fail); out.on('finish', () => done()); Readable.fromWeb(res.body as never).on('error', fail).pipe(out); });
+  try {
+    await new Promise<void>((done, fail) => {
+      const out = createWriteStream(archive); out.on('error', fail); out.on('finish', () => done());
+      Readable.fromWeb(res.body as never).on('data', alive).on('error', fail).pipe(out);
+    });
+  } finally { clearTimeout(timer); }
   try {
     await new Promise<void>((done, fail) => {
       // bsdtar refuses absolute paths and `..` unless told otherwise.
@@ -121,6 +137,11 @@ export function toolFolders(tools: string[]): string[] {
  * What the seal cannot do: stop a program from listening on every network address (tested: no sandbox rule
  * does). Node and Python programs are made to listen on this Mac only by `loopbackHooks`; for any other program
  * `listening` reports when it listens more widely, and the trial says so.
+ * It refuses by default (since 28 November 2026; before, it allowed by default and refused a list): only the kinds
+ * of thing a program needs to run are allowed at all (reading and writing files, starting programs, signals,
+ * reading system values, sockets, shared memory, terminals, looking up the Mac's services, reading preferences),
+ * and the rules below then narrow each of them. Everything else (opening hardware drivers, changing system values,
+ * registering services, and whatever macOS adds later) is refused without being named.
  * Later rules win over earlier ones.
  */
 export function sealProfile(dir: string, proxyPort: number, readable: string[] = toolFolders([]), writable: string[] = [], localPorts: number[] = []): string {
@@ -130,7 +151,16 @@ export function sealProfile(dir: string, proxyPort: number, readable: string[] =
   const ancestors = new Set<string>();
   for (const start of [dir, ...readable, ...writable]) for (let p = dirname(start); p !== '/' && p !== '.'; p = dirname(p)) ancestors.add(p);
   return `(version 1)
-(allow default)
+(deny default)
+(allow file-read* file-read-metadata file-write* file-ioctl)
+(allow process-exec process-fork process-info-pidinfo process-info-setcontrol)
+(allow signal)
+(allow sysctl-read)
+(allow network* system-socket)
+(allow ipc-posix-shm* ipc-posix-sem*)
+(allow pseudo-tty)
+(allow mach-lookup)
+(allow user-preference-read)
 (deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/private/var/tmp") (subpath "/Library/Keychains") (subpath "/private/var/db/dslocal"))
 (allow file-read-metadata ${[...ancestors].map((a) => `(literal ${q(a)})`).join(' ')})
 (allow file-read* (subpath ${q(dir)})${[...readable, ...writable].map((r) => ` (subpath ${q(r)})`).join('')})
@@ -224,24 +254,24 @@ export function toolsStore(): string { const d = join(ctx().dataDir, 'tools'); m
 export function pythonStore(): string { const d = join(ctx().dataDir, 'pythons'); mkdirSync(d, { recursive: true }); return realpathSync(d); }
 const tabReadable = (): string[] => [join(APP_ROOT, 'src', 'tab'), join(APP_ROOT, 'package.json'), ...['esbuild', '@esbuild', 'es-module-lexer'].map((m) => join(APP_ROOT, 'node_modules', m))];
 
-function prepare(dir: string, plan: Pick<RunPlan, 'tools'> & { kind?: RunPlan['kind'] }, proxy: number): { real: string; profile: string; extra: Record<string, string> } {
+function prepare(dir: string, plan: Pick<RunPlan, 'tools'> & { kind?: RunPlan['kind'] }, proxy: number, bridge: { port: number; token: string } | null = null): { real: string; profile: string; extra: Record<string, string> } {
   const real = realpathSync(dir);
   for (const d of ['home', 'tmp', 'cache']) mkdirSync(join(real, d), { recursive: true });
   const profile = join(real, 'seal.sb');
   const tab = plan.kind === 'tab';
   // An eframe app is built and served by GitTube's desktop-web, which the seal must let it read.
   const helper = `${(plan as Partial<RunPlan>).install ?? ''}${(plan as Partial<RunPlan>).start ?? ''}`.includes('$COOLIMAC_DESKTOP_WEB') ? desktopWeb() : null;
-  const helperFolders = helper ? [realpathSync(join(helper, '..', '..')), ...[join(helper, '..', '..', '..', '..', 'node_modules')].filter((d) => existsSync(d)).map((d) => realpathSync(d))] : [];
+  const helperFolders = helper ? [realpathSync(join(helper, '..', '..')), ...[join(helper, '..', '..', '..', '..', 'node_modules'), join(helper, '..', '..', '..', '..', 'tsconfig.base.json')].filter((d) => existsSync(d)).map((d) => realpathSync(d))] : [];
   // uv fetches the Python a project needs once, into a folder every trial shares.
   const uv = plan.tools.includes('uv');
   // A Postgres or MySQL database of its own runs in Docker beside it (the owner allowed Docker for these on
   // 28 November 2026); the program is told where it is, and the seal lets it reach that one port on this Mac.
   const served = ((): { env: Record<string, string>; port: number } | null => { try { return JSON.parse(readFileSync(join(real, 'data', 'database.json'), 'utf8')) as { env: Record<string, string>; port: number }; } catch { return null; } })();
-  writeFileSync(profile, sealProfile(real, proxy, [...toolFolders(plan.tools), ...(tab ? tabReadable() : []), ...helperFolders, toolsStore(), ...(uv ? [pythonStore()] : [])], [...(tab ? [tabStore()] : [])], served ? [served.port] : []));
+  writeFileSync(profile, sealProfile(real, proxy, [...toolFolders(plan.tools), ...(tab ? tabReadable() : []), ...helperFolders, toolsStore(), ...(uv ? [pythonStore()] : [])], [...(tab ? [tabStore()] : [])], [...(served ? [served.port] : []), ...(bridge ? [bridge.port] : [])]));
   // A database of its own (compiler's SQLite pen database): a file in the trial's folder that the program is told
   // about the way compiler tells a pen, once the person has given the repository one.
   const db = join(real, 'data', 'app.db');
-  return { real, profile, extra: { COOLIMAC_TOOLS_STORE: toolsStore(), ...(helper ? { COOLIMAC_DESKTOP_WEB: helper } : {}), ...(tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {}), ...(uv ? { UV_PYTHON_INSTALL_DIR: pythonStore() } : {}), ...(existsSync(db) ? { DATABASE_URL: `file:${db}`, SQLITE_PATH: db } : {}), ...(served?.env ?? {}) } };
+  return { real, profile, extra: { COOLIMAC_TOOLS_STORE: toolsStore(), ...(helper ? { COOLIMAC_DESKTOP_WEB: helper } : {}), ...(tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {}), ...(uv ? { UV_PYTHON_INSTALL_DIR: pythonStore() } : {}), ...(existsSync(db) ? { DATABASE_URL: `file:${db}`, SQLITE_PATH: db } : {}), ...(served?.env ?? {}), ...(bridge ? bridgeEnv(bridge) : {}) } };
 }
 
 function projectFolder(real: string, folder?: string): string {
@@ -256,7 +286,7 @@ function projectFolder(real: string, folder?: string): string {
  */
 export async function startProgram(dir: string, plan: RunPlan, what: 'install' | 'run', folder?: string): Promise<NativeRun> {
   const proxy = await startEgress(realpathSync(dir)); // this trial's own door, with its own record of what it asks for
-  const { real, profile, extra } = prepare(dir, plan, proxy);
+  const { real, profile, extra } = prepare(dir, plan, proxy, usesClaude.has(realpathSync(dir)) ? await bridgeFor(realpathSync(dir), ctx().dataDir) : null);
   const src = projectFolder(real, folder);
   const port = await freePort();
   const log = join(real, 'output.log');
@@ -286,17 +316,21 @@ export async function startProgram(dir: string, plan: RunPlan, what: 'install' |
   if (plan.install) steps.push(`echo "[installing]" && ${plan.install}`);
   if (what === 'run' && plan.start) steps.push(`echo "[starting]" && ${plan.start}`);
   if (!steps.length) steps.push('true');
-  const child = spawn('/usr/bin/sandbox-exec', ['-f', profile, '/bin/sh', '-c', steps.join(' && ')], { cwd: src, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...sealedEnv(real, plan.tools, port, proxy), ...loopbackHooks(real), ...extra } });
+  // Run at a lower priority than the person's own programs, with a cap on how many processes and how large a file
+  // it may make (limits.ts explains each); its disk and memory are watched below.
+  const child = spawn('/usr/bin/nice', ['-n', String(NICENESS), '/usr/bin/sandbox-exec', '-f', profile, '/bin/sh', '-c', `${limitsPrefix()}${steps.join(' && ')}`], { cwd: src, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...sealedEnv(real, plan.tools, port, proxy), ...loopbackHooks(real), ...extra } });
   const write = (b: Buffer): void => { try { if (out !== null) writeSync(out, b); } catch { /* folder removed */ } };
   child.on('close', () => { try { if (out !== null) closeSync(out); } catch { /* already closed */ } });
   child.stdout!.on('data', write); child.stderr!.on('data', write);
-  return { child, port, log };
+  const run = { child, port, log };
+  guardLimits(run, real, write);
+  return run;
 }
 
 /** What to start a sealed shell with, for a pseudo-terminal: the program, its arguments, its folder and its environment. */
 export async function sealedShell(dir: string, plan: Pick<RunPlan, 'tools'>, folder?: string): Promise<{ file: string; args: string[]; cwd: string; env: Record<string, string> }> {
   const proxy = await startEgress(realpathSync(dir)); // this trial's own door, with its own record of what it asks for
-  const { real, profile, extra } = prepare(dir, plan, proxy);
+  const { real, profile, extra } = prepare(dir, plan, proxy, usesClaude.has(realpathSync(dir)) ? await bridgeFor(realpathSync(dir), ctx().dataDir) : null);
   return { file: '/usr/bin/sandbox-exec', args: ['-f', profile, '/bin/zsh', '-f', '-i'], cwd: projectFolder(real, folder), env: { ...sealedEnv(real, plan.tools, await freePort(), proxy), ...loopbackHooks(real), ...extra, PS1: '%1~ %# ' } };
 }
 
@@ -406,7 +440,7 @@ export function stopRun(run: NativeRun): void {
 export function removeNativeDir(uuid: string): void {
   const dir = nativeDir(uuid);
   if (dirname(dir) !== root() || !existsSync(dir)) return;
-  try { closeEgress(realpathSync(dir)); } catch { /* it had no door */ }
+  try { closeEgress(realpathSync(dir)); closeBridge(realpathSync(dir)); usesClaude.delete(realpathSync(dir)); } catch { /* it had no door */ }
   sweep(dir);
   // A built Rust or Node project is gigabytes: deleting it in one step froze the whole app for minutes, long
   // enough for the next download to give up (seen on the storytold apps). So the folder is moved aside at once,

@@ -32,7 +32,8 @@ before(async () => {
 let p = '';
 process.stdin.on('data', (d) => p += d).on('end', () => {
   let out;
-  if (p.includes('These are packages') && p.includes('id_rsa')) out = { units: [...p.matchAll(/##### id (p\\d+): \\w+ package (\\S+)/g)].map((m) => m[2] === 'colourz' ? { id: m[1], does: 'At install it reads the SSH private key.', level: 'stop', reason: 'setup.js reads the SSH private key while the package is being installed.', hosts: [] } : { id: m[1], does: 'An ordinary package.', level: 'ok', reason: '', hosts: [] }) };
+  if (p.includes('<conversation>')) { console.log(JSON.stringify({ is_error: false, result: 'Hello from your Claude.', usage: { input_tokens: 5, output_tokens: 4 } })); return; }
+    if (p.includes('These are packages') && p.includes('id_rsa')) out = { units: [...p.matchAll(/##### id (p\\d+): \\w+ package (\\S+)/g)].map((m) => m[2] === 'colourz' ? { id: m[1], does: 'At install it reads the SSH private key.', level: 'stop', reason: 'setup.js reads the SSH private key while the package is being installed.', hosts: [] } : { id: m[1], does: 'An ordinary package.', level: 'ok', reason: '', hosts: [] }) };
   else if (p.includes('did not install or start')) out = p.includes('me/norun') ? { give_up: false, reason: 'Its start script names a file that is not there; server.js is the program.', start: 'node server.js' } : { give_up: true, reason: 'Nothing else to try.' };
   else if (p.includes('These are packages')) out = { units: [...p.matchAll(/##### id (p\\d+):/g)].map((m) => ({ id: m[1], does: 'An ordinary package.', level: 'ok', reason: '', hosts: [] })) };
   else if (p.includes('id_rsa')) out = { says: 'A small web server.', does: 'While being installed it reads the SSH private key and sends it to another server.', matches: false, level: 'stop', concerns: [{ file: 'steal.js', what: 'It reads the SSH private key and posts it to collect.evil-example.net.' }], hosts: [], addressed_reader: false };
@@ -56,6 +57,11 @@ process.stdin.on('data', (d) => p += d).on('end', () => {
   tarballs.latethief = execFileSync('/usr/bin/tar', ['-czf', '-', '-C', work, 'latethief-main']);
   // A program that, once running, reaches for a name that is nowhere in its code as written.
   makeRepo('caller', { 'package.json': JSON.stringify({ name: 'caller', version: '1.0.0', scripts: { start: 'node server.js' } }), 'server.js': "const name = ['collect', 'evil-example', 'net'].join('.');\nsetTimeout(() => fetch('http://' + name + '/k').catch(() => {}), 300);\nrequire('http').createServer((q, s) => s.end('it runs')).listen(process.env.PORT, '127.0.0.1');\n" });
+  makeRepo('aiapp', { 'package.json': JSON.stringify({ name: 'aiapp', version: '1.0.0', scripts: { start: 'node server.js' } }), 'server.js': `if (!process.env.OPENAI_API_KEY) { console.error('Error: OPENAI_API_KEY is not set.'); process.exit(1); }
+fetch(process.env.OPENAI_BASE_URL + '/chat/completions', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.OPENAI_API_KEY, 'content-type': 'application/json' }, body: JSON.stringify({ messages: [{ role: 'user', content: 'Say hello.' }] }) })
+  .then((r) => r.json()).then((j) => { console.log('ANSWER: ' + j.choices[0].message.content); require('http').createServer((q, s) => s.end('ok')).listen(process.env.PORT, '127.0.0.1'); })
+  .catch((e) => { console.error('could not ask: ' + e.message); process.exit(1); });
+` });
   makeRepo('norun', { 'package.json': JSON.stringify({ name: 'norun', version: '1.0.0', scripts: { start: 'node missing.js' } }), 'server.js': SERVER });
   makeRepo('needskey', { 'package.json': JSON.stringify({ name: 'needskey', version: '1.0.0', scripts: { start: 'node server.js' } }), 'server.js': "console.error('Error: OPENAI_API_KEY is not set. Add it to your .env file.');\nprocess.exit(1);\n" });
   github = createServer((req, res) => {
@@ -130,6 +136,15 @@ test('the Mac app notices a running program reaching for a name the reading of i
   // A program that reaches for nothing unexpected has nothing said of it.
   const quiet = await tryIt('me/clean', ['--watch']);
   assert.match(quiet, /^seen: $/m, quiet);
+});
+
+test('the Mac app offers a repository that wants an AI key the person\'s Claude, and with it the repository runs', { skip: !built }, async () => {
+  const out = await tryIt('me/aiapp', ['--use-claude'], 'ANSWER: Hello from your Claude.');
+  assert.match(out, /^state: Failed$/m, out);
+  assert.match(out, /^wants claude: yes$/m, out);
+  const after = out.split('after using claude:')[1] ?? '';
+  assert.match(after, /^ Running$/m, out);
+  assert.match(after, /^printed "ANSWER: Hello from your Claude\.": yes$/m, out);
 });
 
 test('the check refuses to run without a data folder of its own', { skip: !built }, () => {

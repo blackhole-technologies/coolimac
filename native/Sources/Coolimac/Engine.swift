@@ -200,7 +200,16 @@ struct Engine {
         }
         return ([
             "(version 1)",
-            "(allow default)",
+            "(deny default)",
+            "(allow file-read* file-read-metadata file-write* file-ioctl)",
+            "(allow process-exec process-fork process-info-pidinfo process-info-setcontrol)",
+            "(allow signal)",
+            "(allow sysctl-read)",
+            "(allow network* system-socket)",
+            "(allow ipc-posix-shm* ipc-posix-sem*)",
+            "(allow pseudo-tty)",
+            "(allow mach-lookup)",
+            "(allow user-preference-read)",
             "(deny file-read* (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/private/var/tmp\") (subpath \"/Library/Keychains\") (subpath \"/private/var/db/dslocal\"))",
             "(allow file-read-metadata \(ancestors.map { "(literal \(quoted($0)))" }.joined(separator: " ")))",
             "(allow file-read* (subpath \(quoted(trial.path)))\((readable + writable).map { " (subpath \(quoted($0)))" }.joined()))",
@@ -373,7 +382,9 @@ struct Engine {
         guard command.contains("$COOLIMAC_DESKTOP_WEB"), let helper = Detect.desktopWeb else { return [] }
         let own = URL(fileURLWithPath: helper).deletingLastPathComponent().deletingLastPathComponent()
         let beside = own.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("node_modules")
-        return [own.realPath.path] + (FileManager.default.fileExists(atPath: beside.path) ? [beside.realPath.path] : [])
+        // desktop-web's own tsconfig extends the bit-tube project's base settings, which it must be able to read.
+        let base = own.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("tsconfig.base.json")
+        return [own.realPath.path] + [beside, base].filter { FileManager.default.fileExists(atPath: $0.path) }.map { $0.realPath.path }
     }
 
     private static func prepare(trial: URL, tools: [String], tab: Bool = false, command: String = "") throws -> (real: URL, profile: URL, proxy: Int) {
@@ -383,7 +394,7 @@ struct Engine {
         for d in ["home", "tmp", "cache"] { try FileManager.default.createDirectory(at: real.appendingPathComponent(d), withIntermediateDirectories: true) }
         let profile = real.appendingPathComponent("seal.sb")
         // uv fetches the Python a project needs once, into a folder every trial shares.
-        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools) + (tab ? [tabFolder.path] : []) + helperFolders(command) + [toolsStore.path] + (tools.contains("uv") ? [pythonStore.path] : []), writable: (tab ? [tabStore.path] : []), localPorts: Databases.served(real).map { [$0.port] } ?? []).write(to: profile, atomically: true, encoding: .utf8)
+        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools) + (tab ? [tabFolder.path] : []) + helperFolders(command) + [toolsStore.path] + (tools.contains("uv") ? [pythonStore.path] : []), writable: (tab ? [tabStore.path] : []), localPorts: (Databases.served(real).map { [$0.port] } ?? []) + (Bridge.running(real).map { [$0.port] } ?? [])).write(to: profile, atomically: true, encoding: .utf8)
         return (real, profile, proxy)
     }
 
@@ -414,9 +425,9 @@ struct Engine {
             let home = real.appendingPathComponent("fetch-" + UUID().uuidString.lowercased(), isDirectory: true)
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
             let script = "if [ -n \"$3\" ]; then HOME=\"$2\" UV_PYTHON_INSTALL_DIR=\"$5\" /usr/bin/sandbox-exec -f \"$1\" /bin/sh -c \"$3\"; fi; if [ -n \"$4\" ]; then (cd \"$2\" && HOME=\"$2\" UV_PYTHON_INSTALL_DIR=\"$5\" /usr/bin/sandbox-exec -f \"$1\" /bin/sh -c \"$4\"); fi; exec /usr/bin/sandbox-exec -f \"$6\" /bin/sh -c \"$7\""
-            process.arguments = ["-e", "use POSIX; POSIX::setsid(); exec @ARGV or die $!;", "/bin/sh", "-c", script, "sh", fetchProfile.path, home.path, need.tools ?? "", need.python ?? "", pythonStore.path, profile.path, command]
+            process.arguments = ["-e", "use POSIX; POSIX::setsid(); exec @ARGV or die $!;", "/usr/bin/nice", "-n", String(Limits.niceness), "/bin/sh", "-c", script, "sh", fetchProfile.path, home.path, need.tools ?? "", need.python ?? "", pythonStore.path, profile.path, Limits.prefix() + command]
         } else {
-            process.arguments = ["-e", "use POSIX; POSIX::setsid(); exec @ARGV or die $!;", "/usr/bin/sandbox-exec", "-f", profile.path, "/bin/sh", "-c", command]
+            process.arguments = ["-e", "use POSIX; POSIX::setsid(); exec @ARGV or die $!;", "/usr/bin/nice", "-n", String(Limits.niceness), "/usr/bin/sandbox-exec", "-f", profile.path, "/bin/sh", "-c", Limits.prefix() + command]
         }
         process.currentDirectoryURL = src
         var environment = sealedEnv(trial: real, tools: tools, port: port, proxy: proxy).merging(try loopbackHooks(real)) { $1 }
@@ -429,6 +440,8 @@ struct Engine {
         if FileManager.default.fileExists(atPath: db.path) { environment["DATABASE_URL"] = "file:\(db.path)"; environment["SQLITE_PATH"] = db.path }
         // Or a Postgres or MySQL of its own, in Docker beside it.
         if let served = Databases.served(real) { environment.merge(served.env) { $1 } }
+        // A repository the person has let use their Claude is told where its own bridge is (Bridge, Reader.swift).
+        if let bridge = Bridge.running(real) { environment.merge(Bridge.env(bridge)) { $1 } }
         if tab { environment["COOLIMAC_TAB_SERVER"] = tabFolder.appendingPathComponent("server.mjs").path; environment["COOLIMAC_TAB_STORE"] = tabStore.path }
         process.environment = environment
         let pipe = Pipe()
@@ -444,6 +457,11 @@ struct Engine {
             if let text = String(data: data, encoding: .utf8) { onOutput(text) }
         }
         try process.run()
+        // Disk and memory measured while it runs, installing as well as running (Limits.swift).
+        Limits.guardRun(process, folder: real) { text in
+            if let data = text.data(using: .utf8), let h = try? FileHandle(forWritingTo: log) { h.seekToEndOfFile(); h.write(data); try? h.close() }
+            onOutput(text)
+        }
         return Started(process: process, port: port, log: log)
     }
 
@@ -513,6 +531,7 @@ struct Engine {
         guard dir.deletingLastPathComponent().standardizedFileURL.path == trialsRoot.standardizedFileURL.path else { return }
         // Its own door on the proxy is closed with it.
         Egress.close(dir.realPath.path)
+        Bridge.stop(dir)
         // A built Rust or Node project is gigabytes: deleting it where it stood froze the window (and, in the web
         // app, the whole app). So it is moved aside at once and deleted off to the side.
         let trash = trialsRoot.deletingLastPathComponent().appendingPathComponent("trash", isDirectory: true)

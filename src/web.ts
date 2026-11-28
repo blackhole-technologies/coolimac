@@ -18,7 +18,7 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
-import { goOn, removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile, putOnline, takeOffline, onlineTarget, onlineButDown, setDatabase, queryServed } from './tryrepo.ts';
+import { goOn, useClaude, removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile, putOnline, takeOffline, onlineTarget, onlineButDown, setDatabase, queryServed } from './tryrepo.ts';
 import { readerSettings, setReaderSettings } from './reader/settings.ts';
 import { recordsOf } from './records.ts';
 import { catalogOf, feedOf, forget, picksOf, setNote, setShowsOtherSystems, showsOtherSystems, asksClaude, setAsksClaude } from './catalog.ts';
@@ -228,6 +228,8 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
     return send(res, 200, teamNotificationSettings(teamId));
   }
   if (path === '/notifications/test' && method === 'POST') { requireRole('admin'); return send(res, 200, await testNotification(teamId)); }
+  const claudeMatch = /^\/trials\/([\w-]+)\/claude$/.exec(path);
+  if (claudeMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await useClaude(teamId, claudeMatch[1]!, body.on !== false)); }
   const goMatch = /^\/trials\/([\w-]+)\/go-on$/.exec(path);
   if (goMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await goOn(teamId, goMatch[1]!)); }
   if (path === '/reader' && method === 'GET') return send(res, 200, readerSettings(teamId));

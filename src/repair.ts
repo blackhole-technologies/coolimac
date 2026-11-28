@@ -30,6 +30,8 @@ export interface Cause {
 interface Rule { id: string; re: RegExp; curable: boolean; plain: (m: RegExpExecArray) => string }
 /** The fixed list of causes, most telling first. The first rule whose pattern is found in what was printed names the cause. */
 const CAUSES: Rule[] = [
+  { id: 'over-limit', curable: false, re: /Coolimac stopped it: ([^\n]+)/,
+    plain: (m) => `Coolimac stopped it: ${m[1]} That limit keeps one repository from taking over this Mac.` },
   { id: 'other-system', curable: false, re: /EBADPLATFORM|npm (?:error|ERR!) notsup|Unsupported platform|is not supported on (?:darwin|macos)|only supports? (?:linux|windows)/i,
     plain: () => 'One of the packages it needs is made for another system than the Mac (the package itself says so), so it cannot be installed here.' },
   { id: 'port-taken', curable: false, re: /EADDRINUSE|address already in use/i,

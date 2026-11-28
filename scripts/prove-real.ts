@@ -95,6 +95,14 @@ try {
       console.log(`   opened ${opened.url()}: title "${title}", ${body.length} characters of text, starting "${body.slice(0, 90)}"`);
       if (said.length) console.log(`   the page reported: ${[...new Set(said)].slice(0, 6).map((t) => t.slice(0, 220)).join(' || ')}`);
       await opened.screenshot({ path: join(shots, `real-${file}.png`) });
+      // PROVE_SAFARI=1: the same page opened in Safari itself (what the owner uses), and Safari's window pictured.
+      if (process.env.PROVE_SAFARI) {
+        const { execFileSync } = await import('node:child_process');
+        execFileSync('/usr/bin/open', ['-a', 'Safari', opened.url()]);
+        await sleep(Number(process.env.PROVE_SHOT_WAIT ?? 15) * 1000 + 5000);
+        const id = execFileSync('/usr/bin/swift', ['-e', 'import CoreGraphics; let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]; if let w = l.first(where: { ($0["kCGWindowOwnerName"] as? String) == "Safari" && ($0["kCGWindowLayer"] as? Int) == 0 }) { print(w["kCGWindowNumber"]!) }'], { encoding: 'utf8' }).trim();
+        if (id) { execFileSync('/usr/sbin/screencapture', ['-x', '-l', id, join(shots, `safari-${file}.png`)]); console.log(`   opened in Safari and pictured: docs/proof/safari-${file}.png`); }
+      }
       await opened.close();
       if (body.length > 0 || title) ran++; else failed++;
     } else if (state === 'Ready: type to it') ran++;

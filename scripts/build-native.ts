@@ -53,6 +53,8 @@ await build({ entryPoints: [join(project, 'src', 'reader', 'read.ts')], outfile:
 await build({ entryPoints: [join(project, 'src', 'reader', 'cli.ts')], outfile: join(reader, 'scan.mjs'), bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'error', banner: needsRequire });
 // The two decisions the app asks of the web app's own flow (src/guard-cli.ts): pnpm in place of npm, and repair.
 await build({ entryPoints: [join(project, 'src', 'guard-cli.ts')], outfile: join(reader, 'guard.mjs'), bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'error', banner: needsRequire });
+// The bridge that lets a repository the person allows use their Claude (src/bridge/), as a program of its own.
+await build({ entryPoints: [join(project, 'src', 'bridge', 'main.ts')], outfile: join(reader, 'bridge.mjs'), bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'error', banner: needsRequire });
 // The reader's code looks for the app's version one folder above itself.
 writeFileSync(join(app, 'Contents', 'Resources', 'package.json'), '{"name":"coolimac","version":"0.1.0","type":"module","private":true}\n');
 

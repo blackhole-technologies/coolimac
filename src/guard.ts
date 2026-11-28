@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { ctx } from './context.ts';
 import { NPM_INSTALL, olderNodePart, type RunPlan } from './detect.ts';
 import { closeEgress, egressPhase } from './egress.ts';
-import { installed, startProgram, stopRun, type NativeRun } from './native.ts';
+import { allowClaude, installed, startProgram, stopRun, type NativeRun } from './native.ts';
 import { asker, type Ask } from './reader/ai.ts';
 import { aiReads, readCode, type Card } from './reader/index.ts';
 import { memoryFor } from './reader/memory.ts';
@@ -148,6 +148,8 @@ type Ended = { ok: true } | { ok: false; ended: string; timedOut: boolean; log: 
 export async function guarded(job: Job, h: Hooks): Promise<void> {
   const { trial, dir, project } = job;
   const plan = withPnpm(job.plan);
+  // A repository the person has let use their Claude is given its bridge (native.ts, bridge/).
+  allowClaude(dir, trial.claude === true);
   const id = trial.id;
   const key = realpathSync(dir);
   const dataDir = ctx().dataDir;
@@ -300,6 +302,8 @@ export async function guarded(job: Job, h: Hooks): Promise<void> {
     tried.push({ ...way, ended: ended.ended.slice(0, 200) });
     // tryrepo.ts already says these two causes in its own words when it marks a trial failed.
     const said = cause.id === 'other-system' || cause.id === 'rust-version' || cause.id === 'port-taken';
+    // It wants an OpenAI or Anthropic key: it could use the person's Claude instead, if they press the button for it.
+    if (cause.id === 'needs-key' && /OPENAI|ANTHROPIC|CLAUDE|LLM|AI_API/i.test(cause.plain) && trial.claude !== true) set({ wants_claude: true });
     const fail = (why: string): void => { if (runOnce) set({ run_once: true }); if (ended.soft) { attempts[attempts.length - 1]!.change ??= why.slice(0, 400); set({ ...ended.soft, urls: [], attempts }); return; } set({ state: 'failed', urls: [], attempts, note: `${said ? '' : `${cause.plain} `}${why}`.trim() }); };
     const printed = `What it printed: ${lastOf(ended.log) || '(nothing)'}`;
     if (!cause.curable) return fail(printed);

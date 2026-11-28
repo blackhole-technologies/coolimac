@@ -53,6 +53,10 @@ export function readingHtml(t: { reading?: Reading | null; attempts?: Attempt[] 
   return out;
 }
 
+/** The button a trial that wants an AI key is given: it can use the person's Claude instead. */
+export const claudeButton = (t: { uuid: string; wants_claude?: boolean; claude?: boolean; state: string }): string =>
+  t.wants_claude && !t.claude && t.state !== 'building' ? `<button class="btn small primary" data-claude="${esc(t.uuid)}">Let it use your Claude</button>` : t.claude ? '<span class="badge ok"><i></i>Uses your Claude</span>' : '';
+
 /** The button a held trial is given. */
 export const goOnButton = (t: { state: string; uuid: string }): string => (t.state === 'held' ? `<button class="btn small danger" data-go-on="${esc(t.uuid)}">Run it anyway</button>` : '');
 

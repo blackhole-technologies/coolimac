@@ -49,6 +49,7 @@ enum Main {
                     @MainActor func say(_ t: Trial, _ head: String) {
                         print("\(head): \(t.state.rawValue)"); print("note: \(t.note)")
                         if let card = t.reading { print("reading: \(card.headline)"); card.lines.dropFirst().forEach { print("  \($0)") } }
+                        if t.wantsClaude { print("wants claude: yes") }
                         print("why: \(t.why)"); print("install: \(t.plan?.install ?? "(none)")"); t.attempts.forEach { print("attempt \($0)") }
                         // A check can ask whether the program has printed a given line yet (COOLIMAC_TRY_LOOK).
                         if let look = ProcessInfo.processInfo.environment["COOLIMAC_TRY_LOOK"] { print("printed \"\(look)\": \(t.output.contains(look) ? "yes" : "no")") }
@@ -68,6 +69,12 @@ enum Main {
                         store.goOn(first.id)
                         try? await Task.sleep(nanoseconds: 400_000_000)
                         if let after = await settled() { say(after, "after going on") }
+                    }
+                    // With --use-claude, a repository that asked for an AI key is let use the person's Claude, and how that went is said.
+                    if args.contains("--use-claude"), let t = store.trials.first, t.wantsClaude {
+                        store.useClaude(t.id)
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        if let after = await settled() { say(after, "after using claude") }
                     }
                     store.stopEverything()
                     exit(0)
@@ -398,6 +405,15 @@ struct Detail: View {
                         if trial.hasFiles && trial.state != .working { Button("Files…") { FilesWindow.open(store, trial) }.accessibilityLabel("Files").accessibilityIdentifier("files") }
                         if trial.hasFiles && trial.state != .working && trial.state != .held { Button("Put it online…") { store.putOnline(trial.id) }.accessibilityLabel("Put it online").accessibilityIdentifier("put-online") }
                         if trial.hasFiles && trial.state != .working { Button("Keep a copy…") { keep(trial) }.accessibilityLabel("Keep a copy").accessibilityIdentifier("keep-a-copy") }
+                        if trial.wantsClaude && !trial.usesClaude && trial.state != .working {
+                            Button("Let it use your Claude") {
+                                let ask = NSAlert()
+                                ask.messageText = "Let it use your Claude?"
+                                ask.informativeText = "It asked for an AI key of its own. Instead, it can send its AI requests to your Claude, through a door made only for it. It still runs inside the seal. Each request uses some of your Claude allowance, and one run may make only a limited number."
+                                ask.addButton(withTitle: "Let it use your Claude"); ask.addButton(withTitle: "Cancel")
+                                if ask.runModal() == .alertFirstButtonReturn { store.useClaude(trial.id) }
+                            }.accessibilityLabel("Let it use your Claude").accessibilityIdentifier("use-claude")
+                        }
                         if trial.state == .held {
                             Button("Run it anyway") {
                                 let ask = NSAlert()

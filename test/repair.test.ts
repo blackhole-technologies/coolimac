@@ -43,6 +43,7 @@ test('the cause of a failure is named from what was printed, and whether another
     ['Usage: frpc [flags]\nError: required flag(s) "config" not set', 'needs-argument', true],
     ['parsing config: reading glance.yml: open glance.yml: no such file or directory', 'needs-argument', true],
     ['Traceback (most recent call last):\n  File "main.py", line 3\nValueError: bad', 'its-own-fault', true],
+    ['Coolimac stopped it: its folder grew to 30000 MB, more than the 20480 MB one trial may use.', 'over-limit', false, /keeps one repository from taking over this Mac/],
     ['something nobody has seen before', 'unknown', true],
   ];
   for (const [log, id, curable, words] of cases) {

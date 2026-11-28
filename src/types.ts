@@ -384,6 +384,10 @@ export interface Trial extends Row {
   pinned?: string | null;
   /** How it is being run, kept for its record. */
   plan?: unknown;
+  /** The person has let it use their Claude in place of an OpenAI or Anthropic key (bridge/). */
+  claude?: boolean;
+  /** It failed for want of an OpenAI or Anthropic key, so it could use the person's Claude instead. */
+  wants_claude?: boolean;
   /** What the reading of its code found before it ran (reader/index.ts: Card), and where it has connected since. */
   reading?: unknown;
   /** The ways of running it that were tried when it did not start (repair.ts: Attempt[]). */

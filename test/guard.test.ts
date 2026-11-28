@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { boot } from '../src/bootstrap.ts';
 import { registerRootUser, rootTeam } from '../src/teams.ts';
 import { nativeDir } from '../src/native.ts';
-import { goOn, putOnline, removeTrial, runOnce, setDatabase, startTrial, stopAllTrials, trialShell, trialsOf, wakeTrial } from '../src/tryrepo.ts';
+import { goOn, putOnline, removeTrial, useClaude, runOnce, setDatabase, startTrial, stopAllTrials, trialShell, trialsOf, wakeTrial } from '../src/tryrepo.ts';
 import { prefetch, safeTail, seenNow, setHoldsUnexpected, withPnpm, type Guarded } from '../src/guard.ts';
 import { readerSettings, setReaderSettings } from '../src/reader/settings.ts';
 import { NPM_INSTALL } from '../src/detect.ts';
@@ -40,6 +40,8 @@ before(() => {
 const fs = require('fs');
 let p = '';
 process.stdin.on('data', (d) => p += d).on('end', () => {
+  // A request through the bridge: the repository's own AI request, answered as Claude would.
+  if (p.includes('<conversation>')) { console.log(JSON.stringify({ is_error: false, result: 'Hello from your Claude.', usage: { input_tokens: 5, output_tokens: 4 } })); return; }
   const repair = p.includes('did not install or start');
   fs.appendFileSync(${JSON.stringify(asked)}, JSON.stringify({ kind: repair ? 'repair' : p.includes('These are packages') ? 'packages' : 'own', prompt: p }) + '\\n');
   let out;
@@ -80,6 +82,12 @@ const name = ['collect', 'evil-example', 'net'].join('.');
 setTimeout(() => fetch('http://' + name + '/k').catch(() => {}), 300);
 // It also talks to https://api.example.org/v1, which its code says openly.
 http.createServer((q, s) => s.end('it runs')).listen(process.env.PORT, '127.0.0.1');
+` });
+  // A program that needs an OpenAI key, and with one asks the model a question and shows the answer on its page.
+  makeRepo('aiapp', { 'package.json': pkg('aiapp', { start: 'node server.js' }), 'server.js': `if (!process.env.OPENAI_API_KEY) { console.error('Error: OPENAI_API_KEY is not set.'); process.exit(1); }
+fetch(process.env.OPENAI_BASE_URL + '/chat/completions', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.OPENAI_API_KEY, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'gpt-4o', messages: [{ role: 'user', content: 'Say hello.' }] }) })
+  .then((r) => r.json()).then((j) => { const said = j.choices[0].message.content; require('http').createServer((q, s) => s.end(said)).listen(process.env.PORT, '127.0.0.1'); })
+  .catch((e) => { console.error('could not ask: ' + e.message); process.exit(1); });
 ` });
   makeRepo('page', { 'index.html': '<!doctype html><title>page</title><h1>a plain page</h1>' });
 
@@ -256,6 +264,21 @@ test('a running program that reaches for a name the reading did not expect is ca
   assert.match(safeTail(join(nativeDir(t.uuid), 'output.log'), 4000), /\[starting\]/);
   await removeTrial(team(), t.uuid);
   setHoldsUnexpected(team(), false);
+});
+
+test('a repository that needs an OpenAI key can be let use the person\'s Claude, and then runs with it', async () => {
+  const t = await settled((await startTrial(team(), 'me/aiapp')).uuid);
+  assert.equal(t.state, 'failed');
+  assert.match(t.note!, /OPENAI_API_KEY/);
+  assert.equal(t.wants_claude, true, 'its row offers the button');
+  assert.equal(prompts().filter((p) => p.kind === 'repair' && p.prompt.includes('me/aiapp')).length, 0, 'no repair is tried: a key is never made up');
+  await useClaude(team(), t.uuid, true);
+  const on = await settled(t.uuid);
+  assert.equal(on.state, 'running', on.note ?? '');
+  assert.equal(on.claude, true);
+  assert.equal(await (await realFetch(on.urls[0]!)).text(), 'Hello from your Claude.', 'its page shows the answer it got through its bridge');
+  // Another repository's program cannot reach that bridge: the seal lets each reach its own only.
+  await removeTrial(team(), t.uuid);
 });
 
 test('a plain page is read too, and shown', async () => {

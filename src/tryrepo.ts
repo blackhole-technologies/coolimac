@@ -21,6 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { asksClaude, findVideos, forThisMac, remember } from './catalog.ts';
 import type { Trial } from './types.ts';
 import { guarded, type Hooks } from './guard.ts';
+import { allowClaude } from './native.ts';
 
 // ---------- the address
 
@@ -211,6 +212,23 @@ const HOOKS: Hooks = {
   set: setTrial, get: (id) => ctx().store.get('trials', id), finished, bringUp, serve,
   track: (id, run) => { if (run) live.set(id, { run }); else live.delete(id); },
 };
+
+/**
+ * Lets a repository use the person's Claude in place of its own OpenAI or Anthropic key, and starts it again that
+ * way: it is given a bridge of its own (bridge/), reachable only by it, with a token made for it. `on` false takes
+ * that away again. It still runs inside the seal, and its reading is not done again.
+ */
+export async function useClaude(teamId: number, uuid: string, on: boolean): Promise<Trial> {
+  const trial = owned(teamId, uuid);
+  notHeld(trial);
+  const plan = trial.plan as RunPlan | undefined;
+  if (!plan || !existsSync(join(nativeDir(trial.uuid), 'src'))) throw new HttpError(410, 'Its files are no longer there. Remove it and try it again.');
+  stop(trial.id);
+  allowClaude(nativeDir(trial.uuid), on);
+  setTrial(trial.id, { claude: on, wants_claude: false, state: 'building', urls: [], note: on ? 'Starting it again, using your Claude in place of its own AI key.' : 'Starting it again, without your Claude.' });
+  void guarded({ trial: ctx().store.get('trials', trial.id)!, dir: nativeDir(trial.uuid), project: projectOf(trial), plan, approved: true }, HOOKS).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
+  return ctx().store.get('trials', trial.id)!;
+}
 
 /** Goes on with a trial the reading of its code had stopped: the person has seen why and said to run it. It still runs inside the seal. */
 export async function goOn(teamId: number, uuid: string): Promise<Trial> {
@@ -590,6 +608,7 @@ export async function runCode(language: string, code: string): Promise<{ output:
 export async function wakeTrial(teamId: number, uuid: string, command?: string): Promise<Trial> {
   const trial = owned(teamId, uuid);
   notHeld(trial);
+  allowClaude(nativeDir(trial.uuid), trial.claude === true);
   // With a command of the person's own (as GitTube lets a start command be changed), anything that is not busy
   // can be started; without one, only what is asleep or stopped.
   if (command !== undefined && (!command.trim() || command.length > 2000)) throw new HttpError(422, 'Give the command to start it with.');

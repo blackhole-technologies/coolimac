@@ -63,6 +63,41 @@ enum Detect {
         return isFile(dir.appendingPathComponent(root), "index.html")
     }
 
+    private static let electronTools = ["electron", "electron-vite", "electron-forge", "@electron-forge/cli", "electron-builder"]
+    /// The package of a Node repository that Electron runs (GitTube's rule): the folder a script hands to
+    /// `electron`, else the top when it has a main script and Electron, else a workspace package that has both, the
+    /// one with a product name first. (The same as the web app's `electronAppDir`.)
+    static func electronAppDir(_ dir: URL, _ pkg: [String: Any]) -> String? {
+        let readP: (String) -> [String: Any]? = { rel in (try? JSONSerialization.jsonObject(with: Data((read(rel == "." ? dir : dir.appendingPathComponent(rel), "package.json") ?? "null").utf8))) as? [String: Any] }
+        let usesElectron: ([String: Any]) -> Bool = { p in
+            var d = p["dependencies"] as? [String: Any] ?? [:]
+            for (k, v) in p["devDependencies"] as? [String: Any] ?? [:] { d[k] = v }
+            return electronTools.contains { d[$0] != nil }
+        }
+        for body in (pkg["scripts"] as? [String: Any] ?? [:]).values.compactMap({ $0 as? String }).sorted() {
+            guard var target = capture("(?:^|[\\s&|;(])electron\\s+(?!-)([^\\s&|;)]+)", body) else { continue }
+            if target.hasPrefix("./") { target.removeFirst(2) }
+            if target.hasSuffix("/") { target.removeLast() }
+            if target.isEmpty { target = "." }
+            if readP(target)?["main"] != nil { return target }
+        }
+        if pkg["main"] != nil && usesElectron(pkg) { return "." }
+        let ws = pkg["workspaces"]
+        let globs = (ws as? [String]) ?? ((ws as? [String: Any])?["packages"] as? [String]) ?? []
+        var found: [(rel: String, named: Bool)] = []
+        for g in globs {
+            guard let parent = capture("^([^*]+)/\\*$", g) else { continue }
+            let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent(parent).path)) ?? []).sorted()
+            for name in names {
+                let rel = "\(parent)/\(name)"
+                guard let app = readP(rel), app["main"] != nil else { continue }
+                let viteConfig = ((try? FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent(rel).path)) ?? []).contains { matches("^electron\\.vite\\.config\\.", $0) }
+                if usesElectron(app) || viteConfig { found.append((rel, app["productName"] != nil)) }
+            }
+        }
+        return found.enumerated().sorted { ($0.element.named ? 0 : 1, $0.offset) < ($1.element.named ? 0 : 1, $1.offset) }.first?.element.rel
+    }
+
     private static func detectNode(_ dir: URL, _ installed: (String) -> Bool, _ tab: Bool) -> Detection? {
         guard let raw = read(dir, "package.json") else { return nil }
         let pkg = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] ?? [:]
@@ -102,7 +137,9 @@ enum Detect {
         let run: (String) -> String = { "\(pre)\(pm == "pnpm" ? "pnpm --config.verify-deps-before-run=false" : pm) run \($0)" }
         // npm hands a script only the arguments after `--`; the others pass them straight on.
         let runWith: (String, String) -> String = { "\(run($0)) \(pm == "npm" ? "-- " : "")\($1)" }
-        let tools = pm == "npm" || borrowed ? ["node"] : ["node", pm]
+        // A Node project with a part written in Rust builds that part with cargo, which the seal must let it find.
+        let rustPart = installed("cargo") && !sources(dir, depth: 5, { $0 == "Cargo.toml" }).isEmpty
+        let tools = (pm == "npm" || borrowed ? ["node"] : ["node", pm]) + (rustPart ? ["cargo"] : [])
         if tab && fitsTab(dir, pkg, deps) {
             return .plan(RunPlan(stack: "node", kind: "tab", why: "A small front-end project (Vite). It runs in the browser tab: its files are prepared as the browser asks for them, nothing is installed into it, and the packages it uses come from one store shared by every repository.", install: nil, start: tabStart, pageFolders: [], tools: ["node"], hint: nil))
         }
@@ -110,6 +147,14 @@ enum Detect {
         // A project whose way of starting launches Tauri is a desktop app with a window of its own (cc-switch).
         if let first = ["start", "dev", "serve", "preview"].first(where: { scripts[$0] != nil }), matches("(^|[\\s&|;/])tauri(\\s|$)", body(first)) {
             return .cannot("It is a desktop app that opens its own window (Tauri), not a page or a tool you type to. It needs to be installed on your own machine.")
+        }
+        // An Electron desktop app is run the way GitTube runs it: its own main code under GitTube's desktop-web,
+        // which stands in for Electron, and its windows as a page. It is built first. (The same as the web app's.)
+        if desktopWeb != nil, let electron = electronAppDir(dir, pkg), matches("^[\\w./-]+$", electron) {
+            let build = scripts["build:all"] != nil ? "build:all" : scripts["build"] != nil ? "build" : nil
+            let own = electron != "." ? (((try? JSONSerialization.jsonObject(with: Data((read(dir.appendingPathComponent(electron), "package.json") ?? "{}").utf8))) as? [String: Any])?["scripts"] as? [String: Any])?["build"] : nil
+            let built = build.map { " && \(run($0))" } ?? (own != nil ? " && (cd \(electron) && \(run("build")))" : "")
+            return .plan(RunPlan(stack: "node", kind: "server", why: "A desktop app built on Electron. Its windows are shown as a page: its own main code runs under GitTube's desktop-web, which stands in for Electron.", install: "\(install)\(built)", start: "node \"$COOLIMAC_DESKTOP_WEB\" --app \(electron)", pageFolders: [], tools: tools, hint: nil))
         }
         let word: (String, String) -> Bool = { name, s in matches("(^|[\\s&|;/])\(name)(\\s|$)", body(s)) }
         let flags: (String) -> String? = { s in

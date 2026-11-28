@@ -153,3 +153,52 @@ enum Guard {
         return Repair(cause: cause, id: a["id"] as? String ?? "", change: nil, none: (a["refused"] as? String) ?? (a["giveUp"] as? String))
     }
 }
+
+/// The bridge that lets a repository the person allows use their Claude in place of an OpenAI or Anthropic key:
+/// the web app's own (src/bridge/), carried in the app as Resources/reader/bridge.mjs and started with Node, one for
+/// each repository, on a port its seal lets that repository (and no other) reach, with a token made for it.
+enum Bridge {
+    private static let lock = NSLock()
+    private static var bridges: [String: (process: Process, port: Int, token: String)] = [:]
+
+    /// The bridge of a repository's folder, if one is running.
+    static func running(_ folder: URL) -> (port: Int, token: String)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let b = bridges[folder.realPath.path], b.process.isRunning else { return nil }
+        return (b.port, b.token)
+    }
+    /// Starts the bridge for a repository's folder; nil when it could not be started (no Node, or it did not answer).
+    static func start(_ folder: URL) -> (port: Int, token: String)? {
+        if let b = running(folder) { return b }
+        let program = Reader.folder.appendingPathComponent("bridge.mjs")
+        guard FileManager.default.fileExists(atPath: program.path), let node = Engine.toolPath("node") else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: node)
+        process.arguments = [program.path, "--data", Reader.data.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "\(URL(fileURLWithPath: node).deletingLastPathComponent().path):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (environment["PATH"] ?? "")
+        environment["NODE_NO_WARNINGS"] = "1"
+        process.environment = environment
+        let input = Pipe(); let out = Pipe()
+        process.standardInput = input; process.standardOutput = out; process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        // Its first line says where it listens.
+        var line = Data()
+        while !line.contains(10) { let d = out.fileHandleForReading.availableData; if d.isEmpty { break }; line.append(d) }
+        guard let first = String(data: line, encoding: .utf8)?.split(separator: "\n").first, let json = try? JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any],
+              let port = json["port"] as? Int, let token = json["token"] as? String else { process.terminate(); return nil }
+        lock.lock(); bridges[folder.realPath.path] = (process, port, token); _ = input; lock.unlock()
+        return (port, token)
+    }
+    /// Stops a repository's bridge.
+    static func stop(_ folder: URL) {
+        lock.lock(); let b = bridges.removeValue(forKey: folder.realPath.path); lock.unlock()
+        b?.process.terminate()
+    }
+    /// What the repository's programs are told, so the usual OpenAI and Anthropic libraries reach the bridge (as src/bridge/index.ts: bridgeEnv).
+    static func env(_ b: (port: Int, token: String)) -> [String: String] {
+        let url = "http://127.0.0.1:\(b.port)"
+        return ["OPENAI_API_KEY": b.token, "ANTHROPIC_API_KEY": b.token, "ANTHROPIC_AUTH_TOKEN": b.token, "OPENAI_BASE_URL": "\(url)/v1", "OPENAI_API_BASE": "\(url)/v1", "ANTHROPIC_BASE_URL": url,
+                "COOLIMAC_BRIDGE_URL": url, "COOLIMAC_BRIDGE_TOKEN": b.token, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"]
+    }
+}
