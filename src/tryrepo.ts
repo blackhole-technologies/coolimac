@@ -76,13 +76,14 @@ function setTrial(id: number, patch: Partial<Trial>): void {
 const alive = (id: number): boolean => ctx().store.get('trials', id) !== undefined;
 
 /** Starts a trial: reads the repository's facts, downloads it, chooses how to run it and starts it. */
-export async function startTrial(teamId: number, input: string, onMac = false): Promise<Trial> {
+export async function startTrial(teamId: number, input: string, onMac = false, online = false): Promise<Trial> {
   const ref = parseRepoUrl(input);
   const facts = await readRepo(ref);
   const trial = ctx().store.insert('trials', {
     team_id: teamId, repo: `${ref.owner}/${ref.repo}`, branch: facts.branch, directory: ref.directory, licence: facts.licence, description: facts.description,
     application_id: null, pack: null, why: null, state: 'building', note: 'Downloading.', urls: [], stack: null, kind: null, tools: [], hint: null, on_mac: onMac,
   });
+  if (online) setTrial(trial.id, { online: true, address: freeAddress(teamId, `${ref.repo}`) });
   remember(trial, true);
   void run(trial, ref).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
   return trial;
@@ -214,7 +215,8 @@ function watch(trialId: number, started: NativeRun): void {
     // Sleeping, after compiler's sleeping pens: a program nobody has a connection to for a while is stopped to free
     // memory. Its files and what it installed are kept, so waking it is only starting it again.
     const port = Number(/:(\d+)\//.exec(ctx().store.get('trials', trialId)?.urls[0] ?? '')?.[1] ?? 0);
-    if (port && inUse(port)) lastUsed = Date.now();
+    // Something that is online on this Mac is kept up: it is never put to sleep.
+    if ((port && inUse(port)) || ctx().store.get('trials', trialId)?.online) lastUsed = Date.now();
     else if (sleepAfterMs() > 0 && Date.now() - lastUsed > sleepAfterMs()) {
       clearInterval(guard);
       live.delete(trialId);
@@ -234,9 +236,62 @@ function watch(trialId: number, started: NativeRun): void {
     clearInterval(guard);
     if (live.get(trialId)?.run !== started) return;
     live.delete(trialId);
+    const t = ctx().store.get('trials', trialId);
+    // Online on this Mac: a program that stops is started again, up to five times in ten minutes.
+    if (t?.online) {
+      const now = Date.now();
+      const recent = (restarts.get(trialId) ?? []).filter((at) => now - at < 600000);
+      if (recent.length < 5) {
+        restarts.set(trialId, [...recent, now]);
+        setTrial(trialId, { state: 'asleep', urls: [], note: `Its program stopped (exit code ${code ?? 'none'}); it is online, so it is being started again.` });
+        setTimeout(() => void wakeTrial(t.team_id, t.uuid).catch(() => undefined), 2000).unref();
+        return;
+      }
+      setTrial(trialId, { state: 'exited', urls: [], note: `Its program stopped five times in ten minutes, so it was not started again. The last time: exit code ${code ?? 'none'}. ${lastLines(started.log)}`.trim() });
+      return;
+    }
     setTrial(trialId, { state: 'exited', urls: [], note: `Its program stopped (exit code ${code ?? 'none'}). ${lastLines(started.log)}`.trim() });
   });
 }
+
+// ---------- online on this Mac (what Coolimac is for: it is the server; no other machine is needed)
+
+const restarts = new Map<number, number[]>();
+const ADDRESS = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+/** An address nothing else online is using, made from a name: `<name>.localhost`, then `<name>-2.localhost`, and so on. */
+function freeAddress(teamId: number, name: string): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'app';
+  const taken = new Set(ctx().store.all('trials').filter((t) => t.online && t.address).map((t) => t.address));
+  for (let n = 1; ; n++) { const a = `${base}${n === 1 ? '' : `-${n}`}.localhost`; if (!taken.has(a)) return a; }
+}
+/**
+ * Puts a tried repository online on this Mac: from now on it is kept running (started when Coolimac starts,
+ * started again if it stops, never put to sleep) and answers at its own address through Coolimac's own port.
+ */
+export async function putOnline(teamId: number, uuid: string, address?: string): Promise<Trial> {
+  const trial = owned(teamId, uuid);
+  if (trial.kind !== 'server' && trial.kind !== 'tab') throw new HttpError(409, 'Only something that opens a page can be put online.');
+  if (trial.state === 'building' || trial.state === 'cannot') throw new HttpError(409, 'It is not ready to be put online.');
+  const wanted = (address ?? '').trim().toLowerCase() || freeAddress(teamId, trial.repo.split('/')[1] ?? 'app');
+  if (!ADDRESS.test(wanted) || wanted.length > 200) throw new HttpError(422, 'Give an address like name.localhost or app.example.com.');
+  if (ctx().store.all('trials').some((t) => t.online && t.address === wanted && t.id !== trial.id)) throw new HttpError(409, 'Something else online is already at that address.');
+  setTrial(trial.id, { online: true, address: wanted });
+  if (trial.state !== 'running') return wakeTrial(teamId, uuid);
+  return ctx().store.get('trials', trial.id)!;
+}
+export function takeOffline(teamId: number, uuid: string): Trial {
+  const trial = owned(teamId, uuid);
+  setTrial(trial.id, { online: false, address: null });
+  return ctx().store.get('trials', trial.id)!;
+}
+/** Where a request for an address should be sent: the port of the running program that is online at it, or null. */
+export function onlineTarget(host: string): { port: number; host: string } | null {
+  const t = ctx().store.all('trials').find((x) => x.online && x.address === host && x.state === 'running');
+  const m = /^http:\/\/([^:/]+):(\d+)\//.exec(t?.urls[0] ?? '');
+  return m ? { host: m[1]!, port: Number(m[2]) } : null;
+}
+/** Whether an address belongs to something online that is not running right now. */
+export const onlineButDown = (host: string): boolean => ctx().store.all('trials').some((x) => x.online && x.address === host && x.state !== 'running');
 
 /** Whether anything has a connection open to a port on this Mac right now. */
 function inUse(port: number): boolean {
@@ -442,7 +497,11 @@ export function stopAllTrials(): void {
 /** At start: a trial left as running or building by an app that has since closed is no longer running. */
 export function settleTrialsAtStart(): void {
   for (const t of ctx().store.all('trials')) {
-    if (t.state === 'running' && (t.kind === 'server' || t.kind === 'tab')) setTrial(t.id, { state: 'asleep', urls: [], note: 'Asleep: its program stopped when the app was closed. Its files are kept. Wake it to use it again.' });
+    if (t.online && (t.kind === 'server' || t.kind === 'tab')) {
+      // What is online on this Mac is started again with Coolimac.
+      setTrial(t.id, { state: 'asleep', urls: [], note: 'It is online: it is being started again now that Coolimac has started.' });
+      setTimeout(() => void wakeTrial(t.team_id, t.uuid).catch((e) => setTrial(t.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) })), 800).unref();
+    } else if (t.state === 'running' && (t.kind === 'server' || t.kind === 'tab')) setTrial(t.id, { state: 'asleep', urls: [], note: 'Asleep: its program stopped when the app was closed. Its files are kept. Wake it to use it again.' });
     else if (t.state === 'running' || t.state === 'building') setTrial(t.id, { state: 'exited', urls: [], note: 'It stopped when the app was closed. Remove it and try it again.' });
   }
 }

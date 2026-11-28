@@ -10,7 +10,7 @@
 | J2 | One store of packages shared by every repository run in the tab | done, both apps | 2026-11-28 |
 | J3 | From GitTube: a repository's own `gittube.json` (install, start) wins over what is worked out | done, both apps; checked by tests only, no real repository with that file was run | 2026-11-28 |
 | J4 | Choosing by size: tab for a small Vite front-end, sealed on the Mac for the rest, turned away for Docker-only. "Run on the Mac instead" on a tab run | done, both apps | 2026-11-28 |
-| J5 | From coolimac: "Put it online" on a tried repository makes it an application on a server of the owner's own | done in the web app; the Mac app hands the repository to the web app. **No real server was deployed to** | 2026-11-28 |
+| J5 | From coolimac: "Put it online". Coolimac is the server (the owner, 28 November: "that is what coolimac is"): a tried repository is kept running on this Mac, started when Coolimac starts, started again if it stops, never put to sleep, and reached at an address of its own through Coolimac's port | done in the web app; the Mac app hands the repository to the web app. Seen on a real repository (`scripts/prove-online.ts`, below) | 2026-11-28 |
 | J6 | Real repositories, pasted through each app's own page or window | five ran in both apps; a sixth (a Go terminal tool) in both | 2026-11-28 |
 | J7 | From GitTube: the catalog. Every repository tried is remembered with what it turned out to be and how its last try ended; "Try again" from it | done, both apps | 2026-11-28 |
 | J8 | From GitTube: videos. The YouTube videos a repository's own README points to, plus the ones YouTube's own search finds that GitTube's rule says are about the repository (`aboutRepo`, ported without the AI judge); each checked with YouTube's oEmbed address (no key) | done, both apps | 2026-11-28 |
@@ -165,11 +165,15 @@ Both files editors have a test that they list only the project's own text files 
 
 | Made for the Mac | yt-dlp/yt-dlp: with the setting off, none of the listed videos named Windows, Linux or Android; with it on, two Windows install videos appeared | through the code its Videos window uses (`Coolimac --picks --all`): 35 videos, none made for another system; the two Windows videos still in its saved file are dropped as the file is read. The window's own rows could not be read as text. A test holds both apps to the same answer for twelve titles |
 
+| Online on this Mac | `node scripts/prove-online.ts QuantumNous/new-api`, every step passed: tried in the page; "Put it online" offered `new-api.localhost`; that address, asked of Coolimac's own port, gave the program's own page; the program was killed and came back at the address by itself; Coolimac was stopped and started and it came back by itself; "Take offline" closed the address | its "Put it online…" button opens the web app at the hand-over address, which now starts the repository there and puts it online. That path was not run after this change |
+
 Sleeping is judged by whether anything holds a connection to the program's port, looked at every 5 seconds; a visit shorter than that between looks can be missed. With the real 20-minute setting it was not waited out.
 
 ## Not done, and unchecked
 
-- **No deployment to a real server.** There is no server to deploy to from this session. "Put it online" was checked as far as: the page says what is needed when no server exists (WebKit), and with a server the application is created from the repository's address (`test/api.test.ts`). Building and starting it on a server was not run.
+- **Online means on this Mac, at an address this Mac answers.** Coolimac listens on this Mac only, so the address is reached from this Mac. For other devices or the internet to reach it, Coolimac has to be started listening beyond the Mac and the address has to point at the Mac; neither was done or tried. There is no HTTPS for these addresses. A dev server that refuses names it does not know would refuse a custom domain; only `*.localhost` names were tried.
+- The separate-server way (Servers, Projects, Deployments, as in Coolify) is still in the web app; nothing was deployed to a separate server, and the page no longer leads there from "Put it online".
+- No automated test covers being online; it was checked by the run above only.
 - The Mac app's "Put it online…" was pressed once: Safari opened the web app at the hand-over address. The web app was at the owner's sign-in screen, so the form after signing in was not seen.
 - Five repositories is a small sample. Vue and Svelte projects in the tab are untested on real repositories. `import.meta.glob`, Tailwind and Vite plugins are not supported in the tab; such projects go to the Mac lane or report a problem.
 - Compiler's containers themselves are left out, because Docker on a Mac needs a Linux machine. What they are for is done with the seal instead (J9, J10). Of its 110 languages, the ones this Mac has tools for are offered (J12); the rest would need its Docker images. Its pens' databases are not in either app.

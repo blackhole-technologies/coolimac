@@ -1,5 +1,6 @@
 // HTTP server: health, REST API, UI endpoints, server-sent events, terminal and the single-page UI.
-import { createServer as createHttpServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from 'node:http';
+import { createServer as createHttpServer, request as httpRequest, type IncomingMessage, type ServerResponse, type Server as HttpServer } from 'node:http';
+import { connect as netConnect } from 'node:net';
 import { readFileSync, existsSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { randomBytes } from 'node:crypto';
@@ -17,7 +18,7 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
-import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile } from './tryrepo.ts';
+import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile, putOnline, takeOffline, onlineTarget, onlineButDown } from './tryrepo.ts';
 import { catalogOf, feedOf, forget, picksOf, setNote, setShowsOtherSystems, showsOtherSystems, asksClaude, setAsksClaude } from './catalog.ts';
 import { engineSealed, machineEnabled } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
@@ -226,7 +227,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   }
   if (path === '/notifications/test' && method === 'POST') { requireRole('admin'); return send(res, 200, await testNotification(teamId)); }
   if (path === '/trials' && method === 'GET') return send(res, 200, trialsOf(teamId));
-  if (path === '/trials' && method === 'POST') { requireRole('admin'); return send(res, 201, await startTrial(teamId, String(body.url ?? ''), body.on_mac === true)); }
+  if (path === '/trials' && method === 'POST') { requireRole('admin'); return send(res, 201, await startTrial(teamId, String(body.url ?? ''), body.on_mac === true, body.online === true)); }
   const dlMatch = /^\/trials\/([\w-]+)\/download$/.exec(path);
   if (dlMatch && method === 'GET') {
     const { stream, name } = trialArchive(teamId, dlMatch[1]!);
@@ -245,6 +246,8 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
     requireRole('admin');
     return send(res, 200, fileMatch[2] === 'read' ? readTrialFile(teamId, fileMatch[1]!, String(body.path ?? '')) : writeTrialFile(teamId, fileMatch[1]!, String(body.path ?? ''), String(body.content ?? '')));
   }
+  const onlineMatch = /^\/trials\/([\w-]+)\/(online|offline)$/.exec(path);
+  if (onlineMatch && method === 'POST') { requireRole('admin'); return send(res, 200, onlineMatch[2] === 'online' ? await putOnline(teamId, onlineMatch[1]!, typeof body.address === 'string' ? body.address : undefined) : takeOffline(teamId, onlineMatch[1]!)); }
   const onceMatch = /^\/trials\/([\w-]+)\/run$/.exec(path);
   if (onceMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await runOnce(teamId, onceMatch[1]!, String(body.command ?? ''))); }
   const wakeMatch = /^\/trials\/([\w-]+)\/wake$/.exec(path);
@@ -383,8 +386,24 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
 
 // ---------- request handler
 
+/** The name a request was sent to, without its port. */
+const askedFor = (req: IncomingMessage): string => (req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase();
+
 export function createApp(): HttpServer {
-  return createHttpServer(async (req, res) => {
+  const server = createHttpServer(async (req, res) => {
+    // The front door: a request for the address of something that is online on this Mac goes to its program.
+    const door = askedFor(req);
+    const target = onlineTarget(door);
+    if (target) {
+      const upstream = httpRequest({ host: target.host, port: target.port, method: req.method, path: req.url, headers: { ...req.headers, 'x-forwarded-host': req.headers.host ?? '', 'x-forwarded-proto': 'http' } }, (answer) => {
+        res.writeHead(answer.statusCode ?? 502, answer.headers);
+        answer.pipe(res);
+      });
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' }); res.end('It is online here, but its program did not answer.'); });
+      req.pipe(upstream);
+      return;
+    }
+    if (onlineButDown(door)) { res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'retry-after': '5' }); res.end('It is online here, but its program is not running at this moment. It is started again by itself; try again shortly.'); return; }
     const url = new URL(req.url ?? '/', 'http://localhost');
     const method = req.method ?? 'GET';
     try {
@@ -427,4 +446,16 @@ export function createApp(): HttpServer {
       if (!res.headersSent) send(res, 500, { message: e instanceof Error ? e.message : 'Server error.' });
     }
   });
+  // The same door for connections that are upgraded (a dev server's live reload, anything using WebSockets).
+  server.on('upgrade', (req, socket, head) => {
+    const target = onlineTarget(askedFor(req));
+    if (!target) { socket.destroy(); return; }
+    const upstream = netConnect(target.port, target.host, () => {
+      upstream.write(`${req.method} ${req.url} HTTP/1.1\r\n${Object.entries(req.headers).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join('\r\n')}\r\n\r\n`);
+      if (head.length) upstream.write(head);
+      upstream.pipe(socket); socket.pipe(upstream);
+    });
+    upstream.on('error', () => socket.destroy()); socket.on('error', () => upstream.destroy());
+  });
+  return server;
 }

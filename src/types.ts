@@ -369,6 +369,9 @@ export interface Trial extends Row {
   kind?: 'page' | 'server' | 'tool' | 'tab' | null;
   /** The person asked for the way that runs on the Mac, though the browser tab would do. */
   on_mac?: boolean;
+  /** Online on this Mac: kept running (started with the app, restarted if it stops, never put to sleep) and reached at `address` through Coolimac. */
+  online?: boolean;
+  address?: string | null;
   /** The YouTube videos its README points to that exist and can be played. */
   videos?: Array<{ id: string; title: string; author: string }>;
   tools?: string[];

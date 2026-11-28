@@ -215,8 +215,26 @@ async function videosPage(): Promise<void> {
   });
 }
 
-/** Put it online: the repository becomes an application on a server of the person's own, built and kept up there. */
-async function putOnline(t: { repo: string; branch: string; directory: string; stack: string | null }): Promise<void> {
+/**
+ * Put it online. Coolimac is the server: the repository is kept running on this Mac (started when Coolimac starts,
+ * started again if it stops, never put to sleep) and answers at an address of its own through Coolimac's port.
+ */
+async function putOnline(t: { uuid?: string; repo: string; branch: string; directory: string; stack: string | null }): Promise<void> {
+  const port = location.port ? `:${location.port}` : '';
+  const name = String(t.repo).split('/')[1]!.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+  modal(`Put ${t.repo} online`, `<p class="full" style="margin:0 0 10px">Coolimac is the server. It will be kept running on this Mac: started when Coolimac starts, started again if it stops, never put to sleep. It answers at an address of its own.</p>`
+    + fields([{ name: 'address', label: 'Its address', value: `${name}.localhost`, full: true }])
+    + `<p class="full dim" style="margin:10px 0 0">On this Mac it is reached at http://&lt;its address&gt;${port}/. For other devices or the internet to reach it, Coolimac has to be started listening beyond this Mac, and the address has to point at this Mac; neither is done for you.</p>`,
+  async (f) => {
+    const address = String(formData(f).address ?? '');
+    const ok = await act(() => (t.uuid ? ui('POST', `/trials/${t.uuid}/online`, { address }) : ui('POST', '/trials', { url: `https://github.com/${t.repo}/tree/${t.branch}${t.directory === '/' ? '' : t.directory}`, online: true })), 'It is online on this Mac.');
+    if (ok) void render();
+    return ok;
+  }, 'Put it online');
+}
+
+/** The other way: the repository becomes an application on a separate server of the person's own (Servers), built and kept up there. */
+async function putOnServer(t: { repo: string; branch: string; directory: string; stack: string | null }): Promise<void> {
   const [servers, projects] = await Promise.all([api('GET', '/servers'), api('GET', '/projects')]);
   const remote = (servers as any[]).filter((s) => !s.is_localhost);
   if (!remote.length) return modal('Put it online', '<p style="margin:0">Putting it online needs a server of your own: a Linux machine on the internet that this Mac can reach by SSH. Nothing on this Mac is used to run it. Add one under Servers, then come back.</p>', async () => { go('/servers'); return true; }, 'Go to Servers');
@@ -242,7 +260,7 @@ async function tryPage(): Promise<void> {
   const STATE: Record<string, string> = { building: 'Working', running: 'Running', ready: 'Ready: type to it in its terminal', exited: 'Ran and stopped', failed: 'Failed', cannot: 'Cannot run here', asleep: 'Asleep' };
   const rows = trials.map((t) => `<tr><td><div><a href="https://github.com/${esc(t.repo)}" target="_blank" rel="noreferrer">${esc(t.repo)}</a>${t.directory !== '/' ? ` <span class="dim mono">${esc(t.directory)}</span>` : ''}</div><div class="dim">${esc(t.why ?? '')}${t.licence ? ` Licence: ${esc(t.licence)}.` : ' No licence was found.'}</div></td>
     <td><div>${esc(STATE[t.state] ?? t.state)}</div>${t.note ? `<div class="dim" style="max-width:420px;white-space:normal">${esc(t.note)}</div>` : ''}</td>
-    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.output ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/output" target="_blank" rel="noreferrer">Output</a>` : ''} ${(t.state === 'asleep' || (t.state === 'exited' && (t.kind === 'server' || t.kind === 'tab'))) ? `<button class="btn small primary" data-wake="${esc(t.uuid)}">Wake</button>` : ''} ${t.videos?.length ? `<button class="btn small" data-videos="${esc(t.uuid)}">Videos (${t.videos.length})</button>` : ''} ${t.terminal && t.state !== 'running' ? `<button class="btn small" data-start-with="${esc(t.uuid)}" data-hint="${esc(t.hint ?? '')}">Start with a command</button>` : ''} ${t.terminal ? `<button class="btn small" data-once="${esc(t.uuid)}" data-hint="${esc(t.hint ?? '')}">Run a command</button>` : ''} ${t.terminal ? `<button class="btn small" data-terminal="${esc(t.uuid)}" data-name="${esc(t.repo)}">Terminal</button>` : ''} ${t.kind === 'tab' && t.state !== 'building' ? `<button class="btn small" data-on-mac="${esc(`https://github.com/${t.repo}/tree/${t.branch}${t.directory === '/' ? '' : t.directory}`)}" data-old="${esc(t.uuid)}">Run on the Mac instead</button>` : ''} ${t.files && t.state !== 'building' ? `<button class="btn small" data-edit-files="${esc(t.uuid)}" data-name="${esc(t.repo)}" data-tab="${t.kind === 'tab' ? '1' : ''}">Files</button>` : ''} ${t.files ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/download" download>Keep a copy</a>` : ''} ${t.stack && t.state !== 'building' && t.state !== 'cannot' ? `<button class="btn small" data-online="${esc(t.uuid)}">Put it online</button>` : ''} <button class="btn small danger" data-remove="${esc(t.uuid)}">Remove</button></td></tr>`);
+    <td>${(t.urls as string[]).map((u) => `<a class="btn small primary" href="${esc(u)}" target="_blank" rel="noreferrer">Open</a>`).join(' ')} ${t.output ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/output" target="_blank" rel="noreferrer">Output</a>` : ''} ${(t.state === 'asleep' || (t.state === 'exited' && (t.kind === 'server' || t.kind === 'tab'))) ? `<button class="btn small primary" data-wake="${esc(t.uuid)}">Wake</button>` : ''} ${t.videos?.length ? `<button class="btn small" data-videos="${esc(t.uuid)}">Videos (${t.videos.length})</button>` : ''} ${t.terminal && t.state !== 'running' ? `<button class="btn small" data-start-with="${esc(t.uuid)}" data-hint="${esc(t.hint ?? '')}">Start with a command</button>` : ''} ${t.terminal ? `<button class="btn small" data-once="${esc(t.uuid)}" data-hint="${esc(t.hint ?? '')}">Run a command</button>` : ''} ${t.terminal ? `<button class="btn small" data-terminal="${esc(t.uuid)}" data-name="${esc(t.repo)}">Terminal</button>` : ''} ${t.kind === 'tab' && t.state !== 'building' ? `<button class="btn small" data-on-mac="${esc(`https://github.com/${t.repo}/tree/${t.branch}${t.directory === '/' ? '' : t.directory}`)}" data-old="${esc(t.uuid)}">Run on the Mac instead</button>` : ''} ${t.files && t.state !== 'building' ? `<button class="btn small" data-edit-files="${esc(t.uuid)}" data-name="${esc(t.repo)}" data-tab="${t.kind === 'tab' ? '1' : ''}">Files</button>` : ''} ${t.files ? `<a class="btn small" href="/ui/trials/${esc(t.uuid)}/download" download>Keep a copy</a>` : ''} ${t.online ? `<a class="btn small primary" href="http://${esc(t.address)}${location.port ? `:${location.port}` : ''}/" target="_blank" rel="noreferrer">Online: ${esc(t.address)}</a> <button class="btn small" data-offline="${esc(t.uuid)}">Take offline</button>` : (t.kind === 'server' || t.kind === 'tab') && t.state !== 'building' && t.state !== 'cannot' ? `<button class="btn small" data-online="${esc(t.uuid)}">Put it online</button>` : ''} <button class="btn small danger" data-remove="${esc(t.uuid)}">Remove</button></td></tr>`);
   shell({ title: 'Try a repo', content:
     card('Try a repo', `<form id="try" class="stack"><p class="dim" style="margin:0">Paste the address of a public GitHub repository. It runs directly on this Mac, sealed by macOS so it cannot reach your files. No Docker and no Linux machine is used. Respecting its licence is up to you.</p><div class="row" style="gap:8px"><input name="url" placeholder="https://github.com/owner/name" style="flex:1" autocomplete="off" required><button class="btn primary">Try it</button></div></form>`)
     + card('Tried repos', table(['Repository', 'State', ''], rows, 'Nothing is being tried.'))
@@ -271,6 +289,7 @@ async function tryPage(): Promise<void> {
   const f = $('#try') as HTMLFormElement;
   f.addEventListener('submit', (e) => { e.preventDefault(); void act(() => ui('POST', '/trials', formData(f))).then(() => render()); });
   for (const b of app.querySelectorAll<HTMLElement>('[data-online]')) b.addEventListener('click', () => void putOnline(trials.find((x) => x.uuid === b.dataset.online)));
+  for (const b of app.querySelectorAll<HTMLElement>('[data-offline]')) b.addEventListener('click', () => void act(() => ui('POST', `/trials/${b.dataset.offline}/offline`, {})).then(() => render()));
   // The Mac app hands a repository over with `?online=owner/name`: go straight to putting it online.
   const asked = new URLSearchParams(location.search);
   if (asked.get('online')) {
