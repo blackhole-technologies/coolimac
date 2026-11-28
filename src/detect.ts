@@ -40,6 +40,9 @@ interface Pkg { name?: string; scripts?: Record<string, string>; main?: string; 
 /** npm's install, tried again the way npm did before it was strict about versions when the first try cannot agree on them. */
 export const NPM_INSTALL = 'npm install --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund --legacy-peer-deps';
 
+/** pnpm's install: told not to stop over build scripts nobody approved, and to run them all unless the project lists its own. */
+export const PNPM_INSTALL = (ownBuilds: boolean): string => `pnpm install ${ownBuilds ? '' : '--config.dangerously-allow-all-builds=true '}--config.strict-dep-builds=false`;
+
 /** What is started for a project that runs in the browser tab: the app's own small server (src/tab/server.ts), sealed. */
 export const TAB_START = 'node "$COOLIMAC_TAB_SERVER" --store "$COOLIMAC_TAB_STORE"';
 // Packages that mean a project needs more than the browser tab can do: a server of its own, a build step with
@@ -54,7 +57,7 @@ function fitsTab(dir: string, pkg: Pkg & { workspaces?: unknown }, deps: Record<
   return !root.startsWith('/') && !root.includes('..') && isFile(join(dir, root), 'index.html');
 }
 
-function detectNode(dir: string, installed: (tool: string) => boolean, tab: boolean): RunPlan | null {
+function detectNode(dir: string, installed: (tool: string) => boolean, tab: boolean): RunPlan | NoPlan | null {
   const raw = read(dir, 'package.json');
   if (raw === null) return null;
   let pkg: Pkg = {};
@@ -84,9 +87,14 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
   const shipped = has(dir, 'node_modules') ? ' && npm rebuild --no-audit --no-fund' : '';
   // pnpm stops with an error when packages have build scripts nobody approved; it is told not to stop. (Telling it
   // to run them all clashed with projects that list their own, as cc-switch does.)
+  // A project that lists which packages may run build scripts keeps its own list; forcing them all clashes with it
+  // (cc-switch). One that lists none has them all allowed, since everything runs inside the seal (shadcn-admin).
+  const ownBuilds = /onlyBuiltDependencies|neverBuiltDependencies|ignoredBuiltDependencies|allowBuilds/.test(`${raw}\n${read(dir, 'pnpm-workspace.yaml') ?? ''}\n${read(dir, '.npmrc') ?? ''}`);
   // An old project whose packages no longer agree on versions is installed the way npm did before it was strict.
-  const install = fetched + PRE + (pm === 'npm' ? `(${NPM_INSTALL})${shipped}` : pm === 'pnpm' ? 'pnpm install --config.strict-dep-builds=false' : `${pm} install`);
-  const run = (s: string): string => `${PRE}${pm} run ${s}`;
+  const install = fetched + PRE + (pm === 'npm' ? `(${NPM_INSTALL})${shipped}` : pm === 'pnpm' ? PNPM_INSTALL(ownBuilds) : `${pm} install`);
+  // pnpm checks the packages again each time a script is run, and fails where a build script was left out; the
+  // install has just been done, so that check is switched off.
+  const run = (s: string): string => `${PRE}${pm === 'pnpm' ? 'pnpm --config.verify-deps-before-run=false' : pm} run ${s}`;
   // npm hands a script only the arguments after `--`; the others pass them straight on.
   const runWith = (s: string, args: string): string => `${run(s)} ${pm === 'npm' ? '-- ' : ''}${args}`;
   const tools = pm === 'npm' || borrowed ? ['node'] : ['node', pm];
@@ -94,6 +102,9 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
   if (tab && fitsTab(dir, pkg, deps)) return { ...base, tools: ['node'], kind: 'tab', why: 'A small front-end project (Vite). It runs in the browser tab: its files are prepared as the browser asks for them, nothing is installed into it, and the packages it uses come from one store shared by every repository.', install: null, start: TAB_START };
 
   const body = (s: string): string => scripts[s] ?? '';
+  // A project whose way of starting launches Tauri is a desktop app with a window of its own (cc-switch).
+  const first = ['start', 'dev', 'serve', 'preview'].find((s) => scripts[s]);
+  if (first && /(^|[\s&|;/])tauri(\s|$)/.test(body(first))) return { cannot: 'It is a desktop app that opens its own window (Tauri), not a page or a tool you type to. It needs to be installed on your own machine.' };
   const uses = (name: string, s: string): boolean => new RegExp(`(^|[\\s&|;/])${name}(\\s|$)`).test(body(s)) || name in deps;
   const flags = (s: string): string | null => {
     // Only a script that itself runs Vite takes Vite's options: a project can list Vite and still start with a

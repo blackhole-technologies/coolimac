@@ -92,9 +92,14 @@ enum Detect {
         let shipped = has(dir, "node_modules") ? " && npm rebuild --no-audit --no-fund" : ""
         // pnpm stops with an error when packages have build scripts nobody approved; here everything runs inside
         // the seal, so they are allowed.
+        // A project that lists which packages may run build scripts keeps its own list; forcing them all clashes
+        // with it (cc-switch). One that lists none has them all allowed, since everything runs inside the seal.
+        let ownBuilds = matches("onlyBuiltDependencies|neverBuiltDependencies|ignoredBuiltDependencies|allowBuilds", "\(raw)\n\(read(dir, "pnpm-workspace.yaml") ?? "")\n\(read(dir, ".npmrc") ?? "")")
         // An old project whose packages no longer agree on versions is installed the way npm did before it was strict.
-        let install = fetched + pre + (pm == "npm" ? "(\(npmInstall))\(shipped)" : pm == "pnpm" ? "pnpm install --config.strict-dep-builds=false" : "\(pm) install")
-        let run: (String) -> String = { "\(pre)\(pm) run \($0)" }
+        let install = fetched + pre + (pm == "npm" ? "(\(npmInstall))\(shipped)" : pm == "pnpm" ? "pnpm install \(ownBuilds ? "" : "--config.dangerously-allow-all-builds=true ")--config.strict-dep-builds=false" : "\(pm) install")
+        // pnpm checks the packages again each time a script is run, and fails where a build script was left out;
+        // the install has just been done, so that check is switched off.
+        let run: (String) -> String = { "\(pre)\(pm == "pnpm" ? "pnpm --config.verify-deps-before-run=false" : pm) run \($0)" }
         // npm hands a script only the arguments after `--`; the others pass them straight on.
         let runWith: (String, String) -> String = { "\(run($0)) \(pm == "npm" ? "-- " : "")\($1)" }
         let tools = pm == "npm" || borrowed ? ["node"] : ["node", pm]
@@ -102,6 +107,10 @@ enum Detect {
             return .plan(RunPlan(stack: "node", kind: "tab", why: "A small front-end project (Vite). It runs in the browser tab: its files are prepared as the browser asks for them, nothing is installed into it, and the packages it uses come from one store shared by every repository.", install: nil, start: tabStart, pageFolders: [], tools: ["node"], hint: nil))
         }
         let body: (String) -> String = { scripts[$0] ?? "" }
+        // A project whose way of starting launches Tauri is a desktop app with a window of its own (cc-switch).
+        if let first = ["start", "dev", "serve", "preview"].first(where: { scripts[$0] != nil }), matches("(^|[\\s&|;/])tauri(\\s|$)", body(first)) {
+            return .cannot("It is a desktop app that opens its own window (Tauri), not a page or a tool you type to. It needs to be installed on your own machine.")
+        }
         let word: (String, String) -> Bool = { name, s in matches("(^|[\\s&|;/])\(name)(\\s|$)", body(s)) }
         let flags: (String) -> String? = { s in
             // Only a script that itself runs Vite takes Vite's options: a project can list Vite and still start

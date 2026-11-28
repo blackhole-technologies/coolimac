@@ -21,15 +21,15 @@ test('Node: the start script, with the package manager the repository uses when 
   const npm = plan({ 'package.json': pkg({ scripts: { start: 'node server.js', build: 'tsc' } }) });
   assert.deepEqual([npm.kind, npm.install, npm.start, npm.tools], ['server', '(npm install --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund --legacy-peer-deps) && npm run build', 'npm run start', ['node']]);
   const pnpm = plan({ 'package.json': pkg({ scripts: { start: 'node .' } }), 'pnpm-lock.yaml': '' });
-  assert.deepEqual([pnpm.install, pnpm.start, pnpm.tools], ['pnpm install --config.strict-dep-builds=false', 'pnpm run start', ['node', 'pnpm']]);
+  assert.deepEqual([pnpm.install, pnpm.start, pnpm.tools], ['pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false', 'pnpm --config.verify-deps-before-run=false run start', ['node', 'pnpm']]);
   const noPnpm = plan({ 'package.json': pkg({ scripts: { start: 'node .' } }), 'pnpm-lock.yaml': '' }, only('node'));
-  assert.equal(noPnpm.install, 'npm install -g --prefix "$HOME/.tools" --no-audit --no-fund pnpm && export PATH="$HOME/.tools/bin:$PATH" && pnpm install --config.strict-dep-builds=false', 'pnpm is fetched into the trial when this Mac has none');
+  assert.equal(noPnpm.install, 'npm install -g --prefix "$HOME/.tools" --no-audit --no-fund pnpm && export PATH="$HOME/.tools/bin:$PATH" && pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false', 'pnpm is fetched into the trial when this Mac has none');
   assert.equal(plan({ 'package.json': pkg({ scripts: { start: 'node .' } }), 'bun.lock': '' }).start, 'bun run start');
 });
 
 test('Node: Vite, Next and Astro are given the port they ignore otherwise', () => {
   assert.equal(plan({ 'package.json': pkg({ scripts: { dev: 'vite' }, devDependencies: { vite: '^6' } }) }).start, 'npm run dev -- --host $HOST --port $PORT');
-  assert.equal(plan({ 'package.json': pkg({ scripts: { dev: 'vite' } }), 'pnpm-lock.yaml': '' }).start, 'pnpm run dev --host $HOST --port $PORT');
+  assert.equal(plan({ 'package.json': pkg({ scripts: { dev: 'vite' } }), 'pnpm-lock.yaml': '' }).start, 'pnpm --config.verify-deps-before-run=false run dev --host $HOST --port $PORT');
   assert.equal(plan({ 'package.json': pkg({ scripts: { dev: 'next dev' }, dependencies: { next: '15' } }) }).start, 'npm run dev -- -H $HOST -p $PORT');
   assert.equal(plan({ 'package.json': pkg({ scripts: { dev: 'astro dev' } }) }).start, 'npm run dev -- --host $HOST --port $PORT');
   assert.equal(plan({ 'package.json': pkg({ scripts: { start: 'node server.js' } }) }).start, 'npm run start', 'an ordinary server reads $PORT itself');
