@@ -12,7 +12,8 @@ import { randomUUID } from 'node:crypto';
 import { join, sep } from 'node:path';
 import { ctx } from './context.ts';
 import { HttpError } from './teams.ts';
-import { detect, type RunPlan } from './detect.ts';
+import { detect, type NoPlan, type RunPlan } from './detect.ts';
+import { recordDatabase, recordEdit, recordOutcome, recordStartWith, versionOf, workingVersion, type RunVersion } from './records.ts';
 import { answers, pageHost, archive, download, githubApi, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
 import { stopEgress } from './egress.ts';
 import { spawnSync } from 'node:child_process';
@@ -70,18 +71,41 @@ function setTrial(id: number, patch: Partial<Trial>): void {
     if (reason) patch = { ...patch, note: `${reason} What it printed: ${patch.note}` };
   }
   ctx().store.update('trials', id, patch);
+  if (patch.state === 'running' || patch.state === 'ready' || patch.state === 'failed' || patch.state === 'cannot') void afterOutcome(id).catch(() => undefined);
   // The catalog keeps what each repository turned out to be and how its last try ended.
   if (patch.state || patch.videos || patch.why) remember(ctx().store.get('trials', id)!);
 }
 const alive = (id: number): boolean => ctx().store.get('trials', id) !== undefined;
 
+const counted = new Set<number>();
+/**
+ * Once a try has an outcome it is written into the repository's run record: how it was run, how it ended, what its
+ * page answered, the end of what it printed. A try asked to run once then has its files deleted; the record stays.
+ */
+async function afterOutcome(id: number): Promise<void> {
+  const t = ctx().store.get('trials', id);
+  if (!t || !t.version) return;
+  const log = (() => { try { return readFileSync(join(nativeDir(t.uuid), 'output.log'), 'utf8'); } catch { return ''; } })();
+  let page: RunVersion['page'] = null;
+  if (t.state === 'running' && t.urls[0]) {
+    try {
+      const r = await fetch(t.urls[0], { headers: { accept: 'text/html,application/xhtml+xml', 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15' }, signal: AbortSignal.timeout(8000) });
+      page = { status: r.status, title: /<title>([^<]*)<\/title>/i.exec(await r.text())?.[1]?.trim() ?? null };
+    } catch { /* it did not answer in time: recorded without a page */ }
+  }
+  recordOutcome(t, (t.plan as RunPlan | undefined) ?? null, log, page, t.started_at ? Math.round((Date.now() - t.started_at) / 1000) : null, !counted.has(id));
+  counted.add(id);
+  if (t.run_once && alive(id)) { await sleep(300); if (alive(id)) await removeTrial(t.team_id, t.uuid); }
+}
+
 /** Starts a trial: reads the repository's facts, downloads it, chooses how to run it and starts it. */
-export async function startTrial(teamId: number, input: string, onMac = false, online = false): Promise<Trial> {
+export async function startTrial(teamId: number, input: string, onMac = false, online = false, more: { fresh?: boolean; runOnce?: boolean; version?: string } = {}): Promise<Trial> {
+  if (more.version !== undefined && !/^[0-9a-f]{40}$/.test(more.version)) throw new HttpError(422, 'That is not a recorded version.');
   const ref = parseRepoUrl(input);
   const facts = await readRepo(ref);
   const trial = ctx().store.insert('trials', {
     team_id: teamId, repo: `${ref.owner}/${ref.repo}`, branch: facts.branch, directory: ref.directory, licence: facts.licence, description: facts.description,
-    application_id: null, pack: null, why: null, state: 'building', note: 'Downloading.', urls: [], stack: null, kind: null, tools: [], hint: null, on_mac: onMac,
+    application_id: null, pack: null, why: null, state: 'building', note: 'Downloading.', urls: [], stack: null, kind: null, tools: [], hint: null, on_mac: onMac, fresh: more.fresh === true, run_once: more.runOnce === true, pinned: more.version ?? null, started_at: Date.now(),
   });
   if (online) setTrial(trial.id, { online: true, address: freeAddress(teamId, `${ref.repo}`) });
   remember(trial, true);
@@ -120,21 +144,47 @@ async function serve(trial: Trial, project: string, plan: RunPlan): Promise<void
   setTrial(trial.id, { state: 'running', note: null, urls: [`http://127.0.0.1:${port}/`] });
 }
 
-async function run(trial: Trial, ref: RepoRef): Promise<void> {
+async function run(first: Trial, ref: RepoRef): Promise<void> {
+  let trial = first;
   const dir = nativeDir(trial.uuid);
-  await download(ref.owner, ref.repo, trial.branch, dir);
+  let version = await download(ref.owner, ref.repo, trial.pinned ?? trial.branch, dir);
   if (!alive(trial.id)) { removeNativeDir(trial.uuid); return; }
+  // The run record. The same version that worked before is run the way the record says. When the repository has
+  // changed since, the version that worked is fetched and run instead, and the trial says a newer one exists; a
+  // fresh scan (asked for with `fresh`) is what makes a record for the newer version.
+  let recorded: RunVersion | null = null;
+  if (!trial.fresh) {
+    const same = versionOf(trial, version);
+    recorded = same?.worked ? same : trial.pinned ? null : workingVersion(trial);
+    if (recorded && recorded.version !== version) {
+      rmSync(join(dir, 'src'), { recursive: true, force: true });
+      const newer = version;
+      version = await download(ref.owner, ref.repo, recorded.version, dir);
+      setTrial(trial.id, { newer });
+      if (!alive(trial.id)) { removeNativeDir(trial.uuid); return; }
+    }
+  }
+  setTrial(trial.id, { version, from_record: recorded !== null });
+  trial = ctx().store.get('trials', trial.id)!;
   const project = projectOf(trial);
+  if (recorded) {
+    // What was changed to make it run is put back: the files changed here, and its database.
+    for (const e of recorded.edits) { try { writeFileSync(trialFile(trial.team_id, trial.uuid, e.path, false), e.content); } catch { /* a path that no longer fits this version is left out */ } }
+    if (recorded.database) { mkdirSync(join(dir, 'data'), { recursive: true }); if (!existsSync(join(dir, 'data', 'app.db'))) writeFileSync(join(dir, 'data', 'app.db'), ''); }
+  }
   // Videos its README points to, and videos YouTube's own search finds that are about it, looked up while it is
   // being set up. (With a stand-in for GitHub, in the tests, YouTube is not asked.)
   void findVideos(project, process.env.COOLIMAC_GITHUB_API ? undefined : { owner: ref.owner, name: ref.repo, description: trial.description }, undefined, asksClaude(trial.team_id)).then((videos) => { if (videos.length) setTrial(trial.id, { videos }); });
-  const plan = detect(project, installed, !trial.on_mac);
+  const known = recorded?.plan ?? null;
+  const plan: RunPlan | NoPlan = known
+    ? { ...known, start: recorded!.start_with ?? known.start, kind: recorded!.start_with ? 'server' : known.kind, why: `Run the way its record says this version (${version!.slice(0, 7)}) ran on ${recorded!.at.slice(0, 10)}. ${known.why.replace(/^Run the way its record says[^.]*\. /, '')}` }
+    : detect(project, installed, !trial.on_mac);
   if ('cannot' in plan) {
     setTrial(trial.id, { state: 'cannot', note: plan.cannot });
     removeNativeDir(trial.uuid);
     return;
   }
-  setTrial(trial.id, { why: plan.why, stack: plan.stack, kind: plan.kind, tools: plan.tools, hint: plan.hint, pack: plan.stack === 'page' ? 'static' : 'railpack' });
+  setTrial(trial.id, { plan, why: plan.why, stack: plan.stack, kind: plan.kind, tools: plan.tools, hint: plan.hint, pack: plan.stack === 'page' ? 'static' : 'railpack' });
 
   if (plan.kind === 'page' && !plan.install) return serve(trial, project, plan);
 
@@ -362,6 +412,7 @@ export async function setDatabase(teamId: number, uuid: string, on: boolean): Pr
       seeded = r.code === 0;
     }
   } else if (!on && existsSync(file)) rmSync(join(dir, 'data'), { recursive: true, force: true });
+  recordDatabase(trial, on);
   // A program that is running is started again, so that it is told about the database (or no longer is).
   if (trial.state === 'running' && (trial.kind === 'server' || trial.kind === 'tab')) { stop(trial.id); setTrial(trial.id, { state: 'asleep', urls: [] }); await wakeTrial(teamId, uuid); }
   return { database: on, seeded };
@@ -406,6 +457,8 @@ export function readTrialFile(teamId: number, uuid: string, path: string): { pat
 export function writeTrialFile(teamId: number, uuid: string, path: string, content: string): { path: string; bytes: number } {
   if (content.length > 1_000_000) throw new HttpError(422, 'That is too large to save here.');
   writeFileSync(trialFile(teamId, uuid, path, false), content);
+  // A file changed here is part of how this version is made to run: it goes into the run record.
+  recordEdit(owned(teamId, uuid), path, content);
   return { path, bytes: Buffer.byteLength(content) };
 }
 
@@ -463,6 +516,7 @@ export async function wakeTrial(teamId: number, uuid: string, command?: string):
   const worked = detect(project, installed, !trial.on_mac);
   const plan: RunPlan | null = command ? { stack: (trial.stack ?? 'node') as RunPlan['stack'], kind: 'server', why: trial.why ?? '', install: null, start: command, pageFolders: [], tools: trial.tools ?? [], hint: null } : 'cannot' in worked ? null : worked;
   if (!plan || !plan.start) throw new HttpError(422, 'There is nothing to start for it.');
+  if (command) recordStartWith(trial, command);
   setTrial(trial.id, { state: 'building', urls: [], note: command ? `Starting it with: ${command}` : 'Waking.', ...(command ? { kind: 'server' as const, why: `Started with a command of your own: ${command}` } : {}) });
   const started = await startProgram(nativeDir(trial.uuid), { ...plan, install: null }, 'run', project);
   live.set(trial.id, { run: started });

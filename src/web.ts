@@ -19,6 +19,7 @@ import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
 import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile, putOnline, takeOffline, onlineTarget, onlineButDown, setDatabase } from './tryrepo.ts';
+import { recordsOf } from './records.ts';
 import { catalogOf, feedOf, forget, picksOf, setNote, setShowsOtherSystems, showsOtherSystems, asksClaude, setAsksClaude } from './catalog.ts';
 import { engineSealed, machineEnabled } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
@@ -227,7 +228,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   }
   if (path === '/notifications/test' && method === 'POST') { requireRole('admin'); return send(res, 200, await testNotification(teamId)); }
   if (path === '/trials' && method === 'GET') return send(res, 200, trialsOf(teamId));
-  if (path === '/trials' && method === 'POST') { requireRole('admin'); return send(res, 201, await startTrial(teamId, String(body.url ?? ''), body.on_mac === true, body.online === true)); }
+  if (path === '/trials' && method === 'POST') { requireRole('admin'); return send(res, 201, await startTrial(teamId, String(body.url ?? ''), body.on_mac === true, body.online === true, { fresh: body.fresh === true, runOnce: body.run_once === true || body.run_once === 'on', ...(typeof body.version === 'string' ? { version: body.version } : {}) })); }
   const dlMatch = /^\/trials\/([\w-]+)\/download$/.exec(path);
   if (dlMatch && method === 'GET') {
     const { stream, name } = trialArchive(teamId, dlMatch[1]!);
@@ -255,6 +256,7 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
   const wakeMatch = /^\/trials\/([\w-]+)\/wake$/.exec(path);
   if (wakeMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await wakeTrial(teamId, wakeMatch[1]!, typeof body.command === 'string' ? body.command : undefined)); }
   if (path === '/catalog' && method === 'GET') return send(res, 200, catalogOf(teamId));
+  if (path === '/records' && method === 'GET') return send(res, 200, recordsOf(teamId));
   if (path === '/videos/settings' && method === 'POST') { requireRole('admin'); if (typeof body.other_systems === 'boolean') setShowsOtherSystems(teamId, body.other_systems); if (typeof body.ask_claude === 'boolean') setAsksClaude(teamId, body.ask_claude); return send(res, 200, { other_systems: showsOtherSystems(teamId), ask_claude: asksClaude(teamId) }); }
   if (path === '/videos' && method === 'GET') return send(res, 200, { other_systems: showsOtherSystems(teamId), ask_claude: asksClaude(teamId), picks: picksOf(teamId), all: feedOf(teamId), notes: Object.fromEntries(catalogOf(teamId).map((e) => [e.key, e.notes ?? {}])) });
   const noteMatch = /^\/catalog\/([\w-]+)\/note$/.exec(path);

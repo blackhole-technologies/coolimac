@@ -369,6 +369,21 @@ export interface Trial extends Row {
   kind?: 'page' | 'server' | 'tool' | 'tab' | null;
   /** The person asked for the way that runs on the Mac, though the browser tab would do. */
   on_mac?: boolean;
+  /** The commit that was fetched and run. */
+  version?: string | null;
+  /** It is being run the way its run record says this version runs, not from a new scan. */
+  from_record?: boolean;
+  /** The repository has a newer version than the one being run (the recorded one that worked). */
+  newer?: string | null;
+  /** Asked for: scan the newest version afresh, whatever the record says. */
+  fresh?: boolean;
+  /** Asked for: run it once, write down how it went, then delete its files. */
+  run_once?: boolean;
+  /** Asked for: run exactly this recorded version. */
+  pinned?: string | null;
+  /** How it is being run, kept for its record. */
+  plan?: unknown;
+  started_at?: number;
   /** Online on this Mac: kept running (started with the app, restarted if it stops, never put to sleep) and reached at `address` through Coolimac. */
   online?: boolean;
   address?: string | null;

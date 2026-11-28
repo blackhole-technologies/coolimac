@@ -7,7 +7,7 @@ import { createServer, type Server as HttpServer } from 'node:http';
 import { connect, createServer as createNetServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
@@ -27,20 +27,32 @@ export const githubApi = (): string => process.env.COOLIMAC_GITHUB_API ?? 'https
 export const githubDownloads = (): string => process.env.COOLIMAC_GITHUB_DOWNLOADS ?? 'https://codeload.github.com';
 
 /** Downloads the repository's files at one branch into `<dir>/src`. Nothing in them is run. */
-export async function download(owner: string, repo: string, branch: string, dir: string): Promise<void> {
+/**
+ * Downloads a repository into `<dir>/src` and says which version it got: the commit GitHub wrote into the archive
+ * itself, so no further question has to be put to GitHub. `ref` is a branch, or a version (a 40-character commit)
+ * to get exactly that one again.
+ */
+export async function download(owner: string, repo: string, ref: string, dir: string): Promise<string | null> {
   const src = join(dir, 'src');
   mkdirSync(src, { recursive: true, mode: 0o700 });
-  const res = await fetch(`${githubDownloads()}/${owner}/${repo}/tar.gz/refs/heads/${encodeURIComponent(branch)}`, { signal: AbortSignal.timeout(120000) });
+  const exact = /^[0-9a-f]{40}$/.test(ref);
+  const res = await fetch(`${githubDownloads()}/${owner}/${repo}/tar.gz/${exact ? ref : `refs/heads/${encodeURIComponent(ref)}`}`, { signal: AbortSignal.timeout(120000) });
   if (!res.ok || !res.body) throw new Error(`GitHub answered ${res.status} for the download.`);
-  await new Promise<void>((done, fail) => {
-    // bsdtar refuses absolute paths and `..` unless told otherwise.
-    const tar = spawn('/usr/bin/tar', ['-xzf', '-', '-C', src, '--strip-components', '1'], { stdio: ['pipe', 'ignore', 'pipe'] });
-    let err = '';
-    tar.stderr.on('data', (b: Buffer) => { err += b.toString(); });
-    tar.on('error', fail);
-    tar.on('close', (code) => code === 0 ? done() : fail(new Error(`The download could not be unpacked: ${err.trim().split('\n').pop() ?? code}`)));
-    Readable.fromWeb(res.body as never).on('error', fail).pipe(tar.stdin);
-  });
+  const archive = join(dir, 'download.tar.gz');
+  await new Promise<void>((done, fail) => { const out = createWriteStream(archive); out.on('error', fail); out.on('finish', () => done()); Readable.fromWeb(res.body as never).on('error', fail).pipe(out); });
+  try {
+    await new Promise<void>((done, fail) => {
+      // bsdtar refuses absolute paths and `..` unless told otherwise.
+      const tar = spawn('/usr/bin/tar', ['-xzf', archive, '-C', src, '--strip-components', '1'], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let err = '';
+      tar.stderr.on('data', (b: Buffer) => { err += b.toString(); });
+      tar.on('error', fail);
+      tar.on('close', (code) => code === 0 ? done() : fail(new Error(`The download could not be unpacked: ${err.trim().split('\n').pop() ?? code}`)));
+    });
+    // The archive's first block carries `comment=<commit>`.
+    const head = spawnSync('/bin/sh', ['-c', 'gunzip -c "$0" 2>/dev/null | head -c 4096', archive], { encoding: 'latin1' }).stdout;
+    return exact ? ref : /comment=([0-9a-f]{40})/.exec(head)?.[1] ?? null;
+  } finally { rmSync(archive, { force: true }); }
 }
 
 // ---------- a plain web page
