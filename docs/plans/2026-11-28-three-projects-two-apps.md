@@ -89,6 +89,21 @@ Tried again after further fixes (Mac app, window and output read):
 
 Totals for the twenty-four, as they now stand in the Mac app: twenty run or are ready to type to, three are turned away or stopped with a plain reason (eframe_template, three.ws, vaultwarden), and one fails (Doodle3D-Transform, an old native module).
 
+Ten more, Mac app only, 28 November. The record of this batch is less clean than the others: the app's window was not always reachable while it ran, and some rows were read out of step.
+
+| Repository | What is known |
+|---|---|
+| AgentSystemLabs/agent-office | ran (window read Running) |
+| v3ai/inca | turned away: a desktop app that opens its own window |
+| farion1231/cc-switch | a desktop app (its start command launches Tauri). It failed three different ways before being recognised; it is now turned away as one (window read "Cannot run here") |
+| wqty123/dsh-browser | **fails**: it names a package that is not in its own repository, so pnpm cannot install it |
+| iamlukethedev/Hermes3D | installs and starts, then its program stops by itself; why was not read |
+| paperclipai/paperclip, cheaper-inference/OmniRoute | **failed** at start; each printed an error of its own that was not looked into |
+| genspark-ai/genoffice | **failed** once (a build command was not found); not looked into |
+| anomalyco/opencode, myreceiptt/principle-app | not read clearly; **unknown** |
+
+With these, thirty-four repositories from the owner's list have been tried. Of the first twenty-four: twenty run or are ready, three are stopped with a plain reason, one fails. Of these ten: one runs, two are turned away plainly, and seven fail or are unknown.
+
 Faults these found, none of which the session's own example projects had shown:
 
 1. Both apps forced production mode, so npm left out build tools (Vite itself).
@@ -116,6 +131,9 @@ Faults these found, none of which the session's own example projects had shown:
 22. A package tool that opens hundreds of connections at once (bun) made the Mac's name lookups fail for a moment, and the proxy answered each failure with a refusal ("403"). Both proxies now remember a name for a minute and try a failed lookup twice more. Seen: new-api and OpenBot installed after this.
 23. A web part made from the usual Vue starter failed its type-check before building (frp). Its plain build is now used when the checked one fails.
 24. A start command that only compiles or watches files left the trial on "Working" for thirty minutes (smolcoder). After two and a half minutes with nothing listening it is now left ready to type to.
+25. A workspace project that names its own package tool in package.json was installed with npm, which cannot install it (dsh-browser, opencode). The named tool is now used.
+26. A fault of the session's own: an option given to pnpm to run every build script clashed with projects that list their own (cc-switch). Removing it broke satnaing/shadcn-admin, which had run before; the rule is now to force them only when the project lists none, and to stop pnpm re-checking packages at start. shadcn-admin was run again afterwards and reads Running.
+27. A project whose start command launches Tauri was treated as a web project and failed. It is now turned away as a desktop app.
 
 Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in both apps (N3rson/Solar-System-3D: the tab run was replaced by a sealed run that reads Running); Remove in both apps, with the trial folder count going to 0 (stefanprodan/podinfo in both; N3rson/Solar-System-3D in the web app).
 
