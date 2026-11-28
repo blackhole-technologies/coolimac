@@ -11,7 +11,7 @@ import { installed } from './native.ts';
 import { asker, claudePath } from './reader/ai.ts';
 import { nameCause, propose, type Way } from './repair.ts';
 import { judge, seenLine, type Asked } from './reader/watch.ts';
-import type { RunPlan } from './detect.ts';
+import { olderNodePart, type RunPlan } from './detect.ts';
 
 const TOOLS = ['node', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'deno', 'python3', 'uv', 'go', 'cargo', 'make'];
 interface RepairRequest { do: 'repair'; data: string; repo: string; plan: RunPlan; log: string; ended: string; tried: Array<Way & { ended: string }>; project: string; ai: boolean }
@@ -33,6 +33,11 @@ async function answer(req: Request): Promise<unknown> {
   const next = await propose({ repo: req.repo, stack: req.plan.stack, why: req.plan.why, now, cause, log: req.log, tools: TOOLS.filter(installed), tried: req.tried ?? [], project: req.project }, asker(join(req.data, 'reader', 'asking')));
   if ('refused' in next) return { ...out, refused: next.refused };
   if (next.proposal.giveUp) return { ...out, giveUp: next.proposal.reason };
+  // An old project given an older Node keeps that Node on any changed command, as the web app does (guard.ts): without
+  // it a changed command runs this Mac's newer npm on the older Node (found on Doodle3D-Transform in the Mac app).
+  const older = olderNodePart(req.plan.install ?? '') || olderNodePart(req.plan.start ?? '');
+  const keep = (c: string | null): string | null => (c !== null && older && !c.includes(older) ? `${older}${c}` : c);
+  next.proposal.install = keep(next.proposal.install); next.proposal.start = keep(next.proposal.start);
   const way = `${next.proposal.install ?? now.install ?? ''} ${next.proposal.start ?? now.start ?? ''}`;
   const tools = [...new Set([...req.plan.tools, ...TOOLS.filter((t) => new RegExp(`(^|[\\s&|;])${t}(\\s|$)`).test(way) && installed(t))])];
   return { ...out, change: { reason: next.proposal.reason, ...(next.proposal.install ? { install: next.proposal.install } : {}), ...(next.proposal.start ? { start: next.proposal.start } : {}), ...(next.proposal.kind ? { kind: next.proposal.kind } : {}), tools } };

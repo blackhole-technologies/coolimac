@@ -9,6 +9,15 @@ import UniformTypeIdentifiers
 @main
 enum Main {
     static func main() {
+        // A Mac app opened from the Finder may keep only 256 files open at once, and every connection a repository
+        // makes through the app's proxy holds two. Found on 29 November 2026: with 80 downloads at once through the
+        // proxy at that limit, 76 failed, which is the time-out the real Doodle3D-Transform hit while installing.
+        // The limit is raised to what macOS allows a program (10,240) before anything else is done.
+        var files = rlimit()
+        if getrlimit(RLIMIT_NOFILE, &files) == 0 {
+            files.rlim_cur = min(files.rlim_max, rlim_t(OPEN_MAX))
+            _ = setrlimit(RLIMIT_NOFILE, &files)
+        }
         let args = CommandLine.arguments
         func value(_ flag: String, _ offset: Int = 1) -> String? { args.firstIndex(of: flag).flatMap { args.count > $0 + offset ? args[$0 + offset] : nil } }
         if let folder = value("--plan") {

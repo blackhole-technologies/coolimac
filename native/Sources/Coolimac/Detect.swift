@@ -165,6 +165,7 @@ enum Detect {
             if word("astro", s) { return "--host $HOST --port $PORT" }
             if word("(nuxt|nuxi)", s) { return "--host $HOST --port $PORT" }
             if matches("\\bng\\s+serve\\b", body(s)) { return "--host $HOST --port $PORT" }
+            if matches("(^|[\\s&|;/])webpack-dev-server(\\s|$)|\\bwebpack\\s+serve\\b", body(s)) { return "--host $HOST --port $PORT" }
             return nil  // most servers read $PORT themselves
         }
         func plan(_ kind: String, _ why: String, install: String?, start: String?, pageFolders: [String] = [], hint: String? = nil) -> Detection {

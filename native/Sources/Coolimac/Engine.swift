@@ -3,6 +3,7 @@
 // (sandbox-exec): see `sealProfile` for what the seal refuses. How to run a given repository is decided in
 // Detect.swift. The same rules as src/native.ts in the web app.
 import Foundation
+import CryptoKit
 
 extension URL {
     /// The path with every link resolved, as the system itself sees it (so /tmp becomes /private/tmp).
@@ -83,6 +84,20 @@ struct Engine {
         return Facts(branch: ref.branch ?? branch, licence: licence, description: json["description"] as? String)
     }
 
+    /// A download has no git history, and some builds ask git for it: the folder is given one commit of its own that
+    /// names the version, with none of the owner's git settings (no hooks, no signing). (The same as the web app.)
+    static func gitHistory(_ src: URL, _ name: String, _ version: String?) {
+        guard !FileManager.default.fileExists(atPath: src.appendingPathComponent(".git").path) else { return }
+        let env = ["PATH": "/usr/bin:/bin", "HOME": src.path, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Coolimac", "GIT_AUTHOR_EMAIL": "coolimac@localhost", "GIT_COMMITTER_NAME": "Coolimac", "GIT_COMMITTER_EMAIL": "coolimac@localhost"]
+        func git(_ args: [String]) -> Bool {
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/git"); p.arguments = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"] + args
+            p.currentDirectoryURL = src; p.environment = env; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return false }
+            p.waitUntilExit(); return p.terminationStatus == 0
+        }
+        if !git(["init", "-q", "-b", "main"]) || !git(["commit", "-q", "--allow-empty", "-m", "\(name) \(version ?? "(version not known)"), as downloaded by Coolimac"]) { try? FileManager.default.removeItem(at: src.appendingPathComponent(".git")) }
+    }
+
     /// Downloads the repository's files at one branch (or at one commit) into `<trial>/src`. Nothing in them is run.
     /// Gives the version (commit) that was downloaded, read from the archive itself, or nil when it does not say.
     @discardableResult
@@ -109,8 +124,9 @@ struct Engine {
         guard (try? head.run()) != nil else { return nil }
         let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         head.waitUntilExit()
-        guard let r = text.range(of: "comment=[0-9a-f]{40}", options: .regularExpression) else { return nil }
-        return String(text[r].dropFirst(8))
+        let version = text.range(of: "comment=[0-9a-f]{40}", options: .regularExpression).map { String(text[$0].dropFirst(8)) }
+        gitHistory(src, "\(ref.owner)/\(ref.repo)", version)
+        return version
     }
 
     // MARK: the programs on this Mac a repository may need
@@ -189,6 +205,8 @@ struct Engine {
     /// does). Node and Python programs are made to listen on this Mac only by `loopbackHooks`; for any other
     /// program `listening` reports when it listens more widely, and the trial says so.
     /// Later rules win over earlier ones. The same text as src/native.ts writes.
+    /// Where pnpm 12 keeps the locks on its package store, whatever it is told (as src/native.ts: PNPM_LOCKS).
+    static var pnpmLocks: String { "/private/tmp/pnpm-store-operation-locks-\(getuid())" }
     static func sealProfile(trial: URL, proxyPort: Int, readable: [String], writable: [String] = [], localPorts: [Int] = []) -> String {
         let quoted: (String) -> String = { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
         // A program walks down from the top of the disk to find itself, so it must be able to see that each folder
@@ -212,9 +230,9 @@ struct Engine {
             "(allow user-preference-read)",
             "(deny file-read* (subpath \"/Users\") (subpath \"/Volumes\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (subpath \"/private/var/tmp\") (subpath \"/Library/Keychains\") (subpath \"/private/var/db/dslocal\"))",
             "(allow file-read-metadata \(ancestors.map { "(literal \(quoted($0)))" }.joined(separator: " ")))",
-            "(allow file-read* (subpath \(quoted(trial.path)))\((readable + writable).map { " (subpath \(quoted($0)))" }.joined()))",
+            "(allow file-read* (subpath \(quoted(trial.path)))\((readable + writable).map { " (subpath \(quoted($0)))" }.joined()) (subpath \(quoted(pnpmLocks))))",
             "(deny file-write* (subpath \"/\"))",
-            "(allow file-write* (subpath \(quoted(trial.path)))\(writable.map { " (subpath \(quoted($0)))" }.joined()) (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))",
+            "(allow file-write* (subpath \(quoted(trial.path)))\(writable.map { " (subpath \(quoted($0)))" }.joined()) (subpath \(quoted(pnpmLocks))) (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))",
             "(deny file-write* (literal \(quoted(trial.path + "/output.log"))) (literal \(quoted(trial.path + "/seal.sb"))) (literal \(quoted(trial.path + "/src"))) (literal \(quoted(trial.path + "/hooks"))) (subpath \(quoted(trial.path + "/hooks"))))",
             "(deny mach-lookup)",
             "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\") (global-name \"com.apple.system.notification_center\") (global-name \"com.apple.logd\") (global-name \"com.apple.system.logger\") (global-name \"com.apple.diagnosticd\") (global-name \"com.apple.trustd\") (global-name \"com.apple.trustd.agent\"))",
@@ -229,6 +247,14 @@ struct Engine {
         + [""]).joined(separator: "\n")
     }
 
+    /// A short temporary folder of a trial's own, /private/tmp/coolimac-<10 hex>. A program puts its local sockets in
+    /// its temporary folder, and macOS allows a socket path of about 104 characters; the trial's own tmp was too deep.
+    /// Only that trial may write to it, and it is removed with the trial. (The same as the web app's `shortTmp`.)
+    static func shortTmp(_ real: URL) -> URL {
+        let hex = SHA256.hash(data: Data(real.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        return URL(fileURLWithPath: "/private/tmp/coolimac-\(hex.prefix(10))", isDirectory: true)
+    }
+
     /// Everything a sealed program is given: where its tools are, a home and caches of its own inside its folder,
     /// its port, and the proxy.
     static func sealedEnv(trial: URL, tools: [String], port: Int, proxy: Int) -> [String: String] {
@@ -238,7 +264,7 @@ struct Engine {
         let proxyURL = "http://127.0.0.1:\(proxy)"
         var env: [String: String] = [
             "PATH": (bins + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]).joined(separator: ":"),
-            "HOME": inside("home"), "TMPDIR": inside("tmp"), "XDG_CACHE_HOME": inside("cache"), "XDG_CONFIG_HOME": inside("home/.config"), "XDG_DATA_HOME": inside("home/.local/share"),
+            "HOME": inside("home"), "TMPDIR": shortTmp(trial).path, "XDG_CACHE_HOME": inside("cache"), "XDG_CONFIG_HOME": inside("home/.config"), "XDG_DATA_HOME": inside("home/.local/share"),
             "PORT": String(port), "HOST": "127.0.0.1", "CI": "true", "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
             "npm_config_cache": inside("cache/npm"), "npm_config_update_notifier": "false", "COREPACK_HOME": inside("cache/corepack"),
             "BUN_INSTALL_CACHE_DIR": inside("cache/bun"), "DENO_DIR": inside("cache/deno"), "NEXT_TELEMETRY_DISABLED": "1", "ASTRO_TELEMETRY_DISABLED": "1",
@@ -250,7 +276,8 @@ struct Engine {
             "npm_config_proxy": proxyURL, "npm_config_https_proxy": proxyURL, "NODE_USE_ENV_PROXY": "1", "NO_PROXY": "", "no_proxy": "",
         ]
         if tools.contains("cargo") && FileManager.default.fileExists(atPath: "\(home)/.rustup") { env["RUSTUP_HOME"] = URL(fileURLWithPath: "\(home)/.rustup").realPath.path }
-        if tools.contains("pnpm") { env["npm_config_store_dir"] = inside("cache/pnpm-store") }
+        // pnpm 12 reads its own name for the store setting (the same as the web app).
+        if tools.contains("pnpm") { env["npm_config_store_dir"] = inside("cache/pnpm-store"); env["pnpm_config_store_dir"] = inside("cache/pnpm-store") }
         return env
     }
 
@@ -392,9 +419,10 @@ struct Engine {
         // This trial's own door on the proxy, with its own record of what it asks for.
         let proxy = try Egress.start(for: real.path)
         for d in ["home", "tmp", "cache"] { try FileManager.default.createDirectory(at: real.appendingPathComponent(d), withIntermediateDirectories: true) }
+        try FileManager.default.createDirectory(at: shortTmp(real), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let profile = real.appendingPathComponent("seal.sb")
         // uv fetches the Python a project needs once, into a folder every trial shares.
-        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools) + (tab ? [tabFolder.path] : []) + helperFolders(command) + [toolsStore.path] + (tools.contains("uv") ? [pythonStore.path] : []), writable: (tab ? [tabStore.path] : []), localPorts: (Databases.served(real).map { [$0.port] } ?? []) + (Bridge.running(real).map { [$0.port] } ?? [])).write(to: profile, atomically: true, encoding: .utf8)
+        try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools) + (tab ? [tabFolder.path] : []) + helperFolders(command) + [toolsStore.path] + (tools.contains("uv") ? [pythonStore.path] : []), writable: (tab ? [tabStore.path] : []) + [shortTmp(real).path], localPorts: (Databases.served(real).map { [$0.port] } ?? []) + (Bridge.running(real).map { [$0.port] } ?? [])).write(to: profile, atomically: true, encoding: .utf8)
         return (real, profile, proxy)
     }
 
@@ -421,7 +449,7 @@ struct Engine {
         // run one after the other in the same session, so stopping it stops whichever is running.
         if let need = Detect.storeFetch(command) {
             let fetchProfile = real.appendingPathComponent("seal-fetch.sb")
-            try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools), writable: [toolsStore.path, pythonStore.path]).write(to: fetchProfile, atomically: true, encoding: .utf8)
+            try sealProfile(trial: real, proxyPort: proxy, readable: toolFolders(tools), writable: [toolsStore.path, pythonStore.path, shortTmp(real).path]).write(to: fetchProfile, atomically: true, encoding: .utf8)
             let home = real.appendingPathComponent("fetch-" + UUID().uuidString.lowercased(), isDirectory: true)
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
             let script = "if [ -n \"$3\" ]; then HOME=\"$2\" UV_PYTHON_INSTALL_DIR=\"$5\" /usr/bin/sandbox-exec -f \"$1\" /bin/sh -c \"$3\"; fi; if [ -n \"$4\" ]; then (cd \"$2\" && HOME=\"$2\" UV_PYTHON_INSTALL_DIR=\"$5\" /usr/bin/sandbox-exec -f \"$1\" /bin/sh -c \"$4\"); fi; exec /usr/bin/sandbox-exec -f \"$6\" /bin/sh -c \"$7\""
@@ -529,8 +557,11 @@ struct Engine {
         guard !trialID.isEmpty, trialID.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return }
         let dir = trialsRoot.appendingPathComponent(trialID, isDirectory: true)
         guard dir.deletingLastPathComponent().standardizedFileURL.path == trialsRoot.standardizedFileURL.path else { return }
-        // Its own door on the proxy is closed with it.
+        // Its own door on the proxy is closed with it, and its short temporary folder (only ever
+        // /private/tmp/coolimac-<10 hex>, made by prepare) is removed.
         Egress.close(dir.realPath.path)
+        let tmp = shortTmp(dir.realPath)
+        if tmp.path.range(of: "^/private/tmp/coolimac-[0-9a-f]{10}$", options: .regularExpression) != nil { try? FileManager.default.removeItem(at: tmp) }
         Bridge.stop(dir)
         // A built Rust or Node project is gigabytes: deleting it where it stood froze the window (and, in the web
         // app, the whole app). So it is moved aside at once and deleted off to the side.

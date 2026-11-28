@@ -3,6 +3,7 @@
 // (`sandbox-exec`): see `sealProfile` for what the seal refuses. Nothing here uses Docker, a virtual machine or
 // Apple's `container`. How to run a given repository is decided in detect.ts.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer, type Server as HttpServer } from 'node:http';
 import { connect, createServer as createNetServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +34,19 @@ export const githubApi = (): string => process.env.COOLIMAC_GITHUB_API ?? 'https
 export const githubDownloads = (): string => process.env.COOLIMAC_GITHUB_DOWNLOADS ?? 'https://codeload.github.com';
 
 /** Downloads the repository's files at one branch into `<dir>/src`. Nothing in them is run. */
+/**
+ * A download has no git history, and some builds ask git for it (deepseek-harness: `git rev-parse HEAD`). The
+ * folder is given one commit of its own that names the version. git is run with none of the owner's git settings
+ * (no hooks, no signing) and runs nothing of the repository's. Where the repository brings a .git of its own, or
+ * git fails, it is left as it is.
+ */
+function gitHistory(src: string, name: string, version: string | null): void {
+  if (existsSync(join(src, '.git'))) return;
+  const env = { PATH: '/usr/bin:/bin', HOME: src, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Coolimac', GIT_AUTHOR_EMAIL: 'coolimac@localhost', GIT_COMMITTER_NAME: 'Coolimac', GIT_COMMITTER_EMAIL: 'coolimac@localhost' };
+  const git = (...args: string[]): boolean => spawnSync('/usr/bin/git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', ...args], { cwd: src, env, stdio: 'ignore', timeout: 120_000 }).status === 0;
+  if (!git('init', '-q', '-b', 'main') || !git('commit', '-q', '--allow-empty', '-m', `${name} ${version ?? '(version not known)'}, as downloaded by Coolimac`)) rmSync(join(src, '.git'), { recursive: true, force: true });
+}
+
 /**
  * Downloads a repository into `<dir>/src` and says which version it got: the commit GitHub wrote into the archive
  * itself, so no further question has to be put to GitHub. `ref` is a branch, or a version (a 40-character commit)
@@ -67,7 +81,9 @@ export async function download(owner: string, repo: string, ref: string, dir: st
     });
     // The archive's first block carries `comment=<commit>`.
     const head = spawnSync('/bin/sh', ['-c', 'gunzip -c "$0" 2>/dev/null | head -c 4096', archive], { encoding: 'latin1' }).stdout;
-    return exact ? ref : /comment=([0-9a-f]{40})/.exec(head)?.[1] ?? null;
+    const version = exact ? ref : /comment=([0-9a-f]{40})/.exec(head)?.[1] ?? null;
+    gitHistory(src, `${owner}/${repo}`, version);
+    return version;
   } finally { rmSync(archive, { force: true }); }
 }
 
@@ -144,6 +160,13 @@ export function toolFolders(tools: string[]): string[] {
  * registering services, and whatever macOS adds later) is refused without being named.
  * Later rules win over earlier ones.
  */
+/**
+ * Where pnpm 12 keeps the locks it takes on its package store: a folder of its own choosing under /private/tmp,
+ * whatever its store and TMPDIR are set to (found 29 November 2026: openclaw and reactive-resume, whose pnpm hands
+ * over to pnpm 12, stopped with "Failed to open the store operation lock"). Lock files only; every repository shares
+ * it, so the most one could do there is make another wait.
+ */
+const PNPM_LOCKS = `/private/tmp/pnpm-store-operation-locks-${process.getuid?.() ?? 501}`;
 export function sealProfile(dir: string, proxyPort: number, readable: string[] = toolFolders([]), writable: string[] = [], localPorts: number[] = []): string {
   const q = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   // A program walks down from the top of the disk to find itself, so it must be able to see that each folder on
@@ -163,9 +186,9 @@ export function sealProfile(dir: string, proxyPort: number, readable: string[] =
 (allow user-preference-read)
 (deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/private/var/tmp") (subpath "/Library/Keychains") (subpath "/private/var/db/dslocal"))
 (allow file-read-metadata ${[...ancestors].map((a) => `(literal ${q(a)})`).join(' ')})
-(allow file-read* (subpath ${q(dir)})${[...readable, ...writable].map((r) => ` (subpath ${q(r)})`).join('')})
+(allow file-read* (subpath ${q(dir)})${[...readable, ...writable].map((r) => ` (subpath ${q(r)})`).join('')} (subpath ${q(PNPM_LOCKS)}))
 (deny file-write* (subpath "/"))
-(allow file-write* (subpath ${q(dir)})${writable.map((w) => ` (subpath ${q(w)})`).join('')} (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+(allow file-write* (subpath ${q(dir)})${writable.map((w) => ` (subpath ${q(w)})`).join('')} (subpath ${q(PNPM_LOCKS)}) (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
 (deny file-write* (literal ${q(join(dir, 'output.log'))}) (literal ${q(join(dir, 'seal.sb'))}) (literal ${q(join(dir, 'src'))}) (literal ${q(join(dir, 'hooks'))}) (subpath ${q(join(dir, 'hooks'))}))
 (deny mach-lookup)
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.notification_center") (global-name "com.apple.logd") (global-name "com.apple.system.logger") (global-name "com.apple.diagnosticd") (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
@@ -199,7 +222,9 @@ export function sealedEnv(dir: string, tools: string[], port: number, proxy: num
     ...proxyEnv(proxy),
   };
   if (tools.includes('cargo') && existsSync(join(homedir(), '.rustup'))) env.RUSTUP_HOME = realpathSync(join(homedir(), '.rustup'));
-  if (tools.includes('pnpm')) env.npm_config_store_dir = inside('cache/pnpm-store'); // pnpm's setting; npm warns about it
+  // pnpm's store, inside the trial. pnpm 12 (which pnpm 11 hands over to when a project names it) reads its own
+  // name for the setting; without it, it tried to open a lock outside and the seal refused (openclaw, reactive-resume).
+  if (tools.includes('pnpm')) { env.npm_config_store_dir = inside('cache/pnpm-store'); env.pnpm_config_store_dir = env.npm_config_store_dir; }
   return env;
 }
 
@@ -254,9 +279,19 @@ export function toolsStore(): string { const d = join(ctx().dataDir, 'tools'); m
 export function pythonStore(): string { const d = join(ctx().dataDir, 'pythons'); mkdirSync(d, { recursive: true }); return realpathSync(d); }
 const tabReadable = (): string[] => [join(APP_ROOT, 'src', 'tab'), join(APP_ROOT, 'package.json'), ...['esbuild', '@esbuild', 'es-module-lexer'].map((m) => join(APP_ROOT, 'node_modules', m))];
 
+/**
+ * A short temporary folder of a trial's own, /private/tmp/coolimac-<10 hex>. A program's temporary folder is where it
+ * puts its local sockets, and macOS allows a socket path of about 104 characters; the trial's own tmp, deep in the
+ * data folder, was too long (deepseek-harness: `listen EINVAL .../tmp/tsx-501/11440.pipe`). Only that trial may write
+ * to it, and it is removed with the trial.
+ */
+export function shortTmp(real: string): string { return join('/private/tmp', `coolimac-${createHash('sha256').update(real).digest('hex').slice(0, 10)}`); }
+
 function prepare(dir: string, plan: Pick<RunPlan, 'tools'> & { kind?: RunPlan['kind'] }, proxy: number, bridge: { port: number; token: string } | null = null): { real: string; profile: string; extra: Record<string, string> } {
   const real = realpathSync(dir);
   for (const d of ['home', 'tmp', 'cache']) mkdirSync(join(real, d), { recursive: true });
+  const tmp = shortTmp(real);
+  mkdirSync(tmp, { recursive: true, mode: 0o700 });
   const profile = join(real, 'seal.sb');
   const tab = plan.kind === 'tab';
   // An eframe app is built and served by GitTube's desktop-web, which the seal must let it read.
@@ -267,11 +302,11 @@ function prepare(dir: string, plan: Pick<RunPlan, 'tools'> & { kind?: RunPlan['k
   // A Postgres or MySQL database of its own runs in Docker beside it (the owner allowed Docker for these on
   // 28 November 2026); the program is told where it is, and the seal lets it reach that one port on this Mac.
   const served = ((): { env: Record<string, string>; port: number } | null => { try { return JSON.parse(readFileSync(join(real, 'data', 'database.json'), 'utf8')) as { env: Record<string, string>; port: number }; } catch { return null; } })();
-  writeFileSync(profile, sealProfile(real, proxy, [...toolFolders(plan.tools), ...(tab ? tabReadable() : []), ...helperFolders, toolsStore(), ...(uv ? [pythonStore()] : [])], [...(tab ? [tabStore()] : [])], [...(served ? [served.port] : []), ...(bridge ? [bridge.port] : [])]));
+  writeFileSync(profile, sealProfile(real, proxy, [...toolFolders(plan.tools), ...(tab ? tabReadable() : []), ...helperFolders, toolsStore(), ...(uv ? [pythonStore()] : [])], [...(tab ? [tabStore()] : []), tmp], [...(served ? [served.port] : []), ...(bridge ? [bridge.port] : [])]));
   // A database of its own (compiler's SQLite pen database): a file in the trial's folder that the program is told
   // about the way compiler tells a pen, once the person has given the repository one.
   const db = join(real, 'data', 'app.db');
-  return { real, profile, extra: { COOLIMAC_TOOLS_STORE: toolsStore(), ...(helper ? { COOLIMAC_DESKTOP_WEB: helper } : {}), ...(tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {}), ...(uv ? { UV_PYTHON_INSTALL_DIR: pythonStore() } : {}), ...(existsSync(db) ? { DATABASE_URL: `file:${db}`, SQLITE_PATH: db } : {}), ...(served?.env ?? {}), ...(bridge ? bridgeEnv(bridge) : {}) } };
+  return { real, profile, extra: { TMPDIR: tmp, COOLIMAC_TOOLS_STORE: toolsStore(), ...(helper ? { COOLIMAC_DESKTOP_WEB: helper } : {}), ...(tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {}), ...(uv ? { UV_PYTHON_INSTALL_DIR: pythonStore() } : {}), ...(existsSync(db) ? { DATABASE_URL: `file:${db}`, SQLITE_PATH: db } : {}), ...(served?.env ?? {}), ...(bridge ? bridgeEnv(bridge) : {}) } };
 }
 
 function projectFolder(real: string, folder?: string): string {
@@ -297,7 +332,7 @@ export async function startProgram(dir: string, plan: RunPlan, what: 'install' |
   if (need) {
     const home = mkdtempSync(join(real, 'fetch-'));
     const fetchProfile = join(real, 'seal-fetch.sb');
-    writeFileSync(fetchProfile, sealProfile(real, proxy, [...toolFolders(plan.tools)], [toolsStore(), pythonStore()]));
+    writeFileSync(fetchProfile, sealProfile(real, proxy, [...toolFolders(plan.tools)], [toolsStore(), pythonStore(), shortTmp(real)]));
     const env = { ...sealedEnv(real, plan.tools, port, proxy), ...extra, HOME: home, UV_PYTHON_INSTALL_DIR: pythonStore() };
     for (const [command, cwd] of [[need.tools, src], [need.python, home]] as Array<[string | null, string]>) {
       if (!command) continue;
@@ -441,6 +476,8 @@ export function removeNativeDir(uuid: string): void {
   const dir = nativeDir(uuid);
   if (dirname(dir) !== root() || !existsSync(dir)) return;
   try { closeEgress(realpathSync(dir)); closeBridge(realpathSync(dir)); usesClaude.delete(realpathSync(dir)); } catch { /* it had no door */ }
+  // Its short temporary folder (only ever /private/tmp/coolimac-<10 hex>, made by prepare) goes with it.
+  try { const tmp = shortTmp(realpathSync(dir)); if (/^\/private\/tmp\/coolimac-[0-9a-f]{10}$/.test(tmp)) rmSync(tmp, { recursive: true, force: true }); } catch { /* not there */ }
   sweep(dir);
   // A built Rust or Node project is gigabytes: deleting it in one step froze the whole app for minutes, long
   // enough for the next download to give up (seen on the storytold apps). So the folder is moved aside at once,

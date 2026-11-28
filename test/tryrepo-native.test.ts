@@ -358,3 +358,19 @@ test('the run record: run once and delete; run again from the record; a change m
   assert.deepEqual([t.state, t.version, t.newer ?? null], ['running', two.sha, null]);
   await removeTrial(team, t.uuid);
 });
+
+test('each trial has a short temporary folder of its own: its commands write there, another trial\'s are refused, and it is removed with the trial', async () => {
+  const { runOnce } = await import('../src/tryrepo.ts');
+  const team = rootTeam().id;
+  const a = await settled((await startTrial(team, 'me/tool')).uuid);
+  const b = await settled((await startTrial(team, 'me/tool')).uuid);
+  const tmpA = (await runOnce(team, a.uuid, 'printf %s "$TMPDIR"')).output.trim();
+  assert.match(tmpA, /^\/private\/tmp\/coolimac-[0-9a-f]{10}$/);
+  assert.ok(tmpA.length < 40, 'short enough for a socket path under it');
+  assert.equal((await runOnce(team, a.uuid, 'touch "$TMPDIR/mine" && echo written')).output.trim(), 'written');
+  const fromB = (await runOnce(team, b.uuid, `touch "${tmpA}/theirs" 2>&1 || true`)).output;
+  assert.match(fromB, /Operation not permitted/, `another trial writing there: ${fromB}`);
+  assert.equal(existsSync(join(tmpA, 'theirs')), false);
+  await removeTrial(team, a.uuid); await removeTrial(team, b.uuid);
+  assert.equal(existsSync(tmpA), false, 'its short temporary folder is gone with it');
+});

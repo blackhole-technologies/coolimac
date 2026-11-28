@@ -44,6 +44,7 @@ const CASES: Record<string, Record<string, string>> = {
   'node: a Tauri desktop app': { 'package.json': JSON.stringify({ name: 'x', scripts: { dev: 'pnpm tauri dev', build: 'vite build' }, devDependencies: { vite: '^6', '@tauri-apps/cli': '^2' } }) },
   'php: a Laravel app with a package.json for its assets': { 'artisan': '#!/usr/bin/env php\n', 'composer.json': '{}', 'package.json': pkg({ scripts: { dev: 'vite', build: 'vite build' }, devDependencies: { vite: '^6' } }) },
   'ruby: a Rails app with a package.json for its assets': { 'Gemfile': "source 'https://rubygems.org'\ngem 'rails'\n", 'config.ru': 'run Rails.application\n', 'package.json': pkg({ scripts: { build: 'webpack' } }) },
+  'node: a webpack dev server is given the host and port': { 'package.json': JSON.stringify({ name: 'wds', scripts: { start: 'webpack-dev-server -w' }, dependencies: { webpack: '^5.0.0' } }) },
   'node: an old webpack 3 project gets an older Node': { 'package.json': JSON.stringify({ name: 'old', scripts: { start: 'webpack-dev-server -w' }, dependencies: { webpack: '^3.3.0', 'webpack-dev-server': '^2.5.1' } }) },
   'node: a project that names Node 14 gets the oldest for this Mac': { 'package.json': JSON.stringify({ name: 'named', scripts: { start: 'node server.js' } }), '.nvmrc': 'v14.17.0\n', 'server.js': '' },
   'node: engines with an upper limit': { 'package.json': JSON.stringify({ name: 'capped', scripts: { start: 'node server.js' }, engines: { node: '>=14 <19' } }), 'server.js': '' },

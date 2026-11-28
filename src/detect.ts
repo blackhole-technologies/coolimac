@@ -218,6 +218,7 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
     if (/(^|[\s&|;/])astro(\s|$)/.test(body(s))) return '--host $HOST --port $PORT';
     if (/(^|[\s&|;/])(nuxt|nuxi)(\s|$)/.test(body(s))) return '--host $HOST --port $PORT';
     if (/\bng\s+serve\b/.test(body(s))) return '--host $HOST --port $PORT';
+    if (/(^|[\s&|;/])webpack-dev-server(\s|$)|\bwebpack\s+serve\b/.test(body(s))) return '--host $HOST --port $PORT';
     return null; // most servers read $PORT themselves
   };
   const server = (s: string, why: string, build: boolean): RunPlan => {

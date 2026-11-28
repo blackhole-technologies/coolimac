@@ -78,7 +78,8 @@ try {
     let text = '';
     for (let i = 0; i < Number(process.env.PROVE_WAIT ?? 1500); i++) { text = ((await row.textContent()) ?? '').replace(/\s+/g, ' '); if (!text.includes('Working')) break; await sleep(1000); }
     const secs = Math.round((Date.now() - t0) / 1000);
-    const state = ['Running', 'Ready: type to it', 'Cannot run here', 'Failed', 'Ran and stopped', 'Working'].find((s) => text.includes(s)) ?? 'unknown';
+    // A row may hold more than one state word (its reason can quote an earlier state): a failure is believed first.
+    const state = ['Failed', 'Cannot run here', 'Running', 'Ready: type to it', 'Ran and stopped', 'Working'].find((s) => text.includes(s)) ?? 'unknown';
     console.log(`${repo}\n   ${state} after ${secs}s. ${text.replace(/ (Open|Output|Terminal|Keep a copy|Remove)\b/g, '').trim().slice(0, 420)}`);
     const file = name.replace(/[^A-Za-z0-9]+/g, '-');
     if (state === 'Running') {
@@ -86,7 +87,9 @@ try {
       const said: string[] = [];
       const listen = (p: Page): void => { p.on('pageerror', (e) => said.push(`error: ${e.message}`)); p.on('console', (m) => { if (m.type() === 'error') said.push(`console: ${m.text()}`); }); p.on('requestfailed', (r) => said.push(`failed to load: ${r.url()}`)); };
       context.once('page', listen);
-      const [opened]: [Page, unknown] = await Promise.all([context.waitForEvent('page'), row.locator('a', { hasText: 'Open' }).first().click()]);
+      const got = await Promise.all([context.waitForEvent('page', { timeout: 30000 }), row.locator('a', { hasText: 'Open' }).first().click({ timeout: 30000 })]).catch(() => null);
+      if (!got) { console.log('   its page did not open'); failed++; continue; }
+      const [opened]: [Page, unknown] = got;
       await opened.waitForLoadState('load').catch(() => undefined);
       // PROVE_SHOT_WAIT: seconds to give a page that loads a large program (WebAssembly) before it is read and pictured.
       await sleep(Number(process.env.PROVE_SHOT_WAIT ?? 2.5) * 1000);
@@ -101,7 +104,9 @@ try {
         execFileSync('/usr/bin/open', ['-a', 'Safari', opened.url()]);
         await sleep(Number(process.env.PROVE_SHOT_WAIT ?? 15) * 1000 + 5000);
         const id = execFileSync('/usr/bin/swift', ['-e', 'import CoreGraphics; let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]; if let w = l.first(where: { ($0["kCGWindowOwnerName"] as? String) == "Safari" && ($0["kCGWindowLayer"] as? Int) == 0 }) { print(w["kCGWindowNumber"]!) }'], { encoding: 'utf8' }).trim();
-        if (id) { execFileSync('/usr/sbin/screencapture', ['-x', '-l', id, join(shots, `safari-${file}.png`)]); console.log(`   opened in Safari and pictured: docs/proof/safari-${file}.png`); }
+        // Safari's window shows the owner's own tabs and bookmarks, so its picture is kept outside the project.
+        const where = join(tmpdir(), `coolimac-safari-${file}.png`);
+        if (id) { execFileSync('/usr/sbin/screencapture', ['-x', '-l', id, where]); console.log(`   opened in Safari and pictured (kept outside the project): ${where}`); }
       }
       await opened.close();
       if (body.length > 0 || title) ran++; else failed++;
@@ -182,7 +187,28 @@ try {
     }
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   }
+  // PROVE_EDIT="<file>|<text>": in the page's Files, every line of <file> that contains <text> is taken out and the
+  // file saved, as a person would; the change goes into the repository's run record and is put back on its next try.
+  if (process.env.PROVE_EDIT && (await page.locator('[data-edit-files]').count())) {
+    const [want, text] = process.env.PROVE_EDIT.split('|') as [string, string];
+    await page.locator('[data-edit-files]').first().click();
+    await page.waitForSelector('[data-file-list]');
+    const name = (await page.locator('[data-file-list] option').allTextContents()).find((n) => n === want);
+    if (name) {
+      await page.selectOption('[data-file-list]', name);
+      await page.waitForFunction(() => (document.querySelector('[data-file-text]') as HTMLTextAreaElement).value.length > 0);
+      const before = await page.inputValue('[data-file-text]');
+      const after = before.split('\n').filter((l) => !l.includes(text)).join('\n');
+      await setEditor(page, '[data-file-text]', after);
+      await page.locator('[data-file-save]').click();
+      await sleep(1500);
+      console.log(`   in Files, ${before.split('\n').length - after.split('\n').length} line(s) of ${name} containing "${text}" were taken out and saved: ${((await page.textContent('[data-file-note]')) ?? '').trim().slice(0, 160)}`);
+    } else console.log(`   Files has no ${want}`);
+    await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
+  }
   // Start it with a command of the person's own.
+  // PROVE_START_LAST=1 gives it after the database and the commands (a program that needs its database set up first).
+  const startWith = async (): Promise<void> => {
   if (process.env.PROVE_START && (await page.locator('[data-start-with]').count())) {
     await page.locator('[data-start-with]').first().click(); await page.waitForSelector('.modal input[name=command]');
     await page.fill('.modal input[name=command]', process.env.PROVE_START);
@@ -194,6 +220,8 @@ try {
     console.log(`   "Start with a command" (${process.env.PROVE_START}): ${text.slice(0, 150)}; its page answers ${res ? `${res.status()}, title "${/<title>([^<]*)<\/title>/.exec(await res.text())?.[1] ?? ''}"` : 'nothing'}`);
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   }
+  };
+  if (!process.env.PROVE_START_LAST) await startWith();
   // Write code and run it, in the page.
   if (process.env.PROVE_CODE) {
     const names = await page.locator('#code select option').allTextContents();
@@ -243,7 +271,8 @@ try {
     for (let i = 0; i < 60; i++) { await sleep(1000); out = ((await page.textContent('[data-once-out]')) ?? '').trim(); if (out && out !== 'Running.') break; }
     console.log(`   a command run in it used the database: ${out.replace(/\s+/g, ' ').slice(0, 200)}`);
     await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
-    if (kind !== 'sqlite') {
+    // PROVE_DB_KEEP=1 leaves the database in place for the steps after it.
+    if (kind !== 'sqlite' && !process.env.PROVE_DB_KEEP) {
       const { execFileSync } = await import('node:child_process');
       const left = (): string => execFileSync('docker', ['ps', '-aq', '--filter', 'label=coolimac=database'], { encoding: 'utf8' }).trim();
       console.log(`   database containers while it has one: ${left().split('\n').filter(Boolean).length}`);
@@ -303,6 +332,7 @@ try {
   const { readdirSync, existsSync } = await import('node:fs');
   const left = (): number => (existsSync(join(env.COOLIFY_DATA!, 'native')) ? readdirSync(join(env.COOLIFY_DATA!, 'native')).length : 0);
   const before = left();
+  if (process.env.PROVE_START_LAST) await startWith();
   if (process.env.PROVE_DIRECT) {
     const shown = await page.locator('[data-remove]').evaluateAll((els) => els.map((e) => `${(e as HTMLElement).dataset.remove} in <${e.closest('tr') ? 'a table row' : e.parentElement?.className}>`));
     const held = await page.evaluate(async () => ((await (await fetch('/ui/trials')).json()) as Array<{ uuid: string; repo: string; state: string }>).map((t) => `${t.uuid} ${t.repo} ${t.state}`));
