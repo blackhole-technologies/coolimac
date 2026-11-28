@@ -82,10 +82,10 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
   // A repository that ships its own node_modules (often committed from Windows) has launchers that are not
   // runnable on a Mac; `npm rebuild` makes them again after installing.
   const shipped = has(dir, 'node_modules') ? ' && npm rebuild --no-audit --no-fund' : '';
-  // pnpm stops with an error when packages have build scripts nobody approved; here everything runs inside the
-  // seal, so they are allowed.
+  // pnpm stops with an error when packages have build scripts nobody approved; it is told not to stop. (Telling it
+  // to run them all clashed with projects that list their own, as cc-switch does.)
   // An old project whose packages no longer agree on versions is installed the way npm did before it was strict.
-  const install = fetched + PRE + (pm === 'npm' ? `(${NPM_INSTALL})${shipped}` : pm === 'pnpm' ? 'pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false' : `${pm} install`);
+  const install = fetched + PRE + (pm === 'npm' ? `(${NPM_INSTALL})${shipped}` : pm === 'pnpm' ? 'pnpm install --config.strict-dep-builds=false' : `${pm} install`);
   const run = (s: string): string => `${PRE}${pm} run ${s}`;
   // npm hands a script only the arguments after `--`; the others pass them straight on.
   const runWith = (s: string, args: string): string => `${run(s)} ${pm === 'npm' ? '-- ' : ''}${args}`;

@@ -93,7 +93,7 @@ enum Detect {
         // pnpm stops with an error when packages have build scripts nobody approved; here everything runs inside
         // the seal, so they are allowed.
         // An old project whose packages no longer agree on versions is installed the way npm did before it was strict.
-        let install = fetched + pre + (pm == "npm" ? "(\(npmInstall))\(shipped)" : pm == "pnpm" ? "pnpm install --config.dangerously-allow-all-builds=true --config.strict-dep-builds=false" : "\(pm) install")
+        let install = fetched + pre + (pm == "npm" ? "(\(npmInstall))\(shipped)" : pm == "pnpm" ? "pnpm install --config.strict-dep-builds=false" : "\(pm) install")
         let run: (String) -> String = { "\(pre)\(pm) run \($0)" }
         // npm hands a script only the arguments after `--`; the others pass them straight on.
         let runWith: (String, String) -> String = { "\(run($0)) \(pm == "npm" ? "-- " : "")\($1)" }
