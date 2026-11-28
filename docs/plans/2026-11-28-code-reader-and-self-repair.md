@@ -58,6 +58,14 @@ Two faults found on the way, both in this session's work:
 - macOS's accessibility does not keep two copies of the app apart: asked for one copy's window by its process number, it answered with the other's. A first run at 07:32 typed `me/clean` and pressed Run in the owner's own open copy (a stand-in name; GitHub answered 404). The script now refuses to run while another copy is open.
 - Setting a field through accessibility did not always reach the app's own copy of the text (the Run button stayed off); the check now types it with the keyboard when that happens.
 
+## Doodle3D-Transform in the Mac app, 29 November
+
+Run through the Mac app's engine from the command line (`Coolimac --try … --on-mac --go-on`, a data folder of its own, the real Claude):
+- 07:55 to 08:37: still installing at 40 minutes; 0 connection time-outs in its output.
+- 09:41 to 09:55: Failed after three attempts. Every attempt kept the older Node the plan fetches (each command starts with the Node 16 prefix), so the repair keeps it as the web app does. Its install failed with npm's network errors; 3 connection time-outs in its output.
+
+The Mac app's raised open-file limit cured the failure seen when its proxy was held to 256 open files (76 of 80 parallel downloads failed before, 0 after), but a check run from the command line already has a higher limit, so the time-outs in the 09:41 run have another cause, not found. Whether the web app's installs of this repository met time-outs was not checked. Open.
+
 ## A fault of this session's own, 28 November 19:04
 
 While adding the windowless check of the Mac app, the app's build failed and the test then started the previous build with an argument it did not know. That build opened as an ordinary second copy of the app and, as the app does at every start, cleared `~/Library/Application Support/Coolimac/trials`. It was stopped. No program was running out of that folder afterwards and the catalog showed nothing as running, but whether kept files of earlier tries were in it is not known. The test now refuses to start any build that does not have the check in it, and the check itself refuses to run without a data folder of its own (`COOLIMAC_DATA`).

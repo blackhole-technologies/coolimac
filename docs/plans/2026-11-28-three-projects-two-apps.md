@@ -216,6 +216,8 @@ Both files editors have a test that they list only the project's own text files 
 
 | 29 November, opencode | The check can now open a repository's Terminal in the page and type into it (`PROVE_TERM`). opencode is now taken as an Electron app (it has a desktop package), and that page sends the browser to opencode's GitHub page, so it does not work that way. In its Terminal, `bun run dev` (its own script, which starts its terminal program) printed `Starting background server...` and nothing more within a minute (picture looked at: `real-terminal-anomalyco-opencode.png`). Not working; why it waits was not found | — |
 
+| 29 November, artcraft-services and the seal | Its front-end build stops inside Next.js's Turbopack: "Failed to write app endpoint … creating new process … node process exited before we could connect to it". Run again by hand inside the trial with Node 22 (the version its .nvmrc names; this Mac has 26), it failed the same way, so the Node version is not the cause. **The seal refuses a program's connections to itself**: inside the real smolcoder, a Node script that listened on 127.0.0.1 and connected to its own port printed `tcp to itself refused: EPERM`, and one using a socket in its own temporary folder printed `unix connect refused: EPERM`. Tools that start helper processes and talk to them that way (Turbopack) cannot work under this. Passed to the other session, whose seal it is; allowing connections on this Mac to any port is a loosening for the owner to decide | — |
+
 Sleeping is judged by whether anything holds a connection to the program's port, looked at every 5 seconds; a visit shorter than that between looks can be missed. With the real 20-minute setting it was not waited out.
 
 ## Not done, and unchecked

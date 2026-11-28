@@ -144,7 +144,10 @@ export function toolFolders(tools: string[]): string[] {
  * - talk to the Mac's own services (the clipboard, launching other apps, the screen, the keychain, settings,
  *   background jobs): every such request is refused except the few a program needs to run at all;
  * - see or signal other programs;
- * - make any outgoing connection except to the app's proxy (egress.ts), which passes only public internet addresses.
+ * - make any outgoing connection except to the app's proxy (egress.ts), which passes only public internet addresses,
+ *   and to socket files under its own folders (a program talking to a helper it started; found 29 November 2026:
+ *   Next.js's Turbopack could not reach its own helper, so artcraft-services failed). Network connections to this
+ *   Mac's own addresses stay refused, so the person's other services cannot be reached.
  * - touch the files the app itself keeps in the trial's folder and later reads, writes or runs outside the seal:
  *   its output log, the seal's own rule file, the hook files, and the `src` folder as a whole (a program may
  *   change what is in `src`, but not replace `src` with a link to somewhere else). Shown by test on 28 November:
@@ -197,6 +200,7 @@ export function sealProfile(dir: string, proxyPort: number, readable: string[] =
 (deny process-info* (target others))
 (deny network-outbound)
 (allow network-outbound (remote ip "localhost:${proxyPort}"))
+(allow network-outbound (remote unix-socket (subpath ${q(dir)}))${writable.map((w) => ` (remote unix-socket (subpath ${q(w)}))`).join('')})
 ${localPorts.map((p) => `(allow network-outbound (remote ip "localhost:${p}"))\n`).join('')}`;
 }
 

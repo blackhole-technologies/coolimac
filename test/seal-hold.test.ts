@@ -151,3 +151,17 @@ test('a repository cannot reach another repository\'s bridge to the person\'s Cl
     assert.equal(other.asked(), 0);
   } finally { await other.close(); }
 });
+
+test('a program may talk to a socket file in its own folders, and still not to this Mac\'s network ports', async () => {
+  const dir = trial();
+  const script = "const net = require('net'), p = process.env.TMPDIR + '/s.sock';\n" +
+    "net.createServer((c) => c.end('hi')).listen(p, () => net.connect(p).on('data', (d) => { console.log('unix ' + d);" +
+    " const t = net.createServer().listen(0, '127.0.0.1', () => net.connect(t.address().port, '127.0.0.1').on('connect', () => { console.log('tcp REACHED'); process.exit(0); }).on('error', (e) => { console.log('tcp ' + e.code); process.exit(0); })); })" +
+    ".on('error', (e) => { console.log('unix ' + e.code); process.exit(0); }));\n";
+  writeFileSync(join(dir, 'src', 'self.js'), script);
+  const run = await startProgram(dir, plan('node self.js'), 'run');
+  await ended(run);
+  const log = readFileSync(join(dir, 'output.log'), 'utf8');
+  assert.match(log, /unix hi/, log);
+  assert.match(log, /tcp EPERM/, log);
+});

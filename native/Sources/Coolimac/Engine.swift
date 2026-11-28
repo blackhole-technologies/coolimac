@@ -241,6 +241,8 @@ struct Engine {
             "(deny process-info* (target others))",
             "(deny network-outbound)",
             "(allow network-outbound (remote ip \"localhost:\(proxyPort)\"))",
+            // A program may connect to a socket file it made in its own folders (Next.js's Turbopack talks to its own helper that way).
+            "(allow network-outbound (remote unix-socket (subpath \(quoted(trial.path))))\(writable.map { " (remote unix-socket (subpath \(quoted($0))))" }.joined()))",
         ]
         // A database of its own in Docker: the one port it listens on, on this Mac.
         + localPorts.map { "(allow network-outbound (remote ip \"localhost:\($0)\"))" }
