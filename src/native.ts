@@ -248,9 +248,17 @@ export async function sealedShell(dir: string, plan: Pick<RunPlan, 'tools'>, fol
 }
 
 /** True once something accepts a connection on the port. */
-export function answers(port: number): Promise<boolean> {
-  return new Promise((done) => { const s = connect(port, '127.0.0.1'); s.once('connect', () => { s.destroy(); done(true); }); s.once('error', () => done(false)); });
+const reaches = (port: number, host: string): Promise<boolean> => new Promise((done) => { const s = connect(port, host); s.once('connect', () => { s.destroy(); done(true); }); s.once('error', () => done(false)); });
+/**
+ * The name to reach a port on this Mac by, or null when nothing answers there. A program may listen on the Mac's
+ * IPv4 loopback address (127.0.0.1) or only on its IPv6 one (::1, which is what "localhost" means to a Vite dev
+ * server started without a host): both are tried, and the second is reached as `localhost`.
+ */
+export async function pageHost(port: number): Promise<'127.0.0.1' | 'localhost' | null> {
+  if (await reaches(port, '127.0.0.1')) return '127.0.0.1';
+  return (await reaches(port, '::1')) ? 'localhost' : null;
 }
+export async function answers(port: number): Promise<boolean> { return (await pageHost(port)) !== null; }
 
 /**
  * What the program and everything it started are listening on, read from outside the seal: each port, and whether

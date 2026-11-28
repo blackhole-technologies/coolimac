@@ -255,7 +255,7 @@ struct Detail: View {
                         Spacer()
                         if trial.state == .running, trial.port != nil {
                             Toggle("Output", isOn: $showOutput).toggleStyle(.button).accessibilityLabel("Output").accessibilityIdentifier("output")
-                            Button("Open in browser") { if let port = trial.port, let url = URL(string: "http://127.0.0.1:\(port)/") { NSWorkspace.shared.open(url) } }
+                            Button("Open in browser") { if let port = trial.port, let url = URL(string: "http://\(Engine.pageHost(port: port) ?? "127.0.0.1"):\(port)/") { NSWorkspace.shared.open(url) } }
                                 .accessibilityLabel("Open in browser").accessibilityIdentifier("open-in-browser")
                             Button("Stop") { store.stop(trial.id) }.accessibilityLabel("Stop").accessibilityIdentifier("stop")
                         }
@@ -496,7 +496,7 @@ struct RepoWebView: NSViewRepresentable {
         let view = WKWebView(frame: .zero, configuration: config)
         switch source {
         case .folder: view.load(URLRequest(url: URL(string: "repo://page/")!))
-        case .port(let port): view.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!))
+        case .port(let port): view.load(URLRequest(url: URL(string: "http://\(Engine.pageHost(port: port) ?? "127.0.0.1"):\(port)/")!))
         }
         WebViews.shown[trialID] = view
         return view

@@ -278,7 +278,7 @@ struct Engine {
     }
 
     /// True once something accepts a connection on the port.
-    static func answers(port: Int) -> Bool {
+    private static func reaches4(_ port: Int) -> Bool {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(fd) }
         var addr = sockaddr_in()
@@ -287,6 +287,20 @@ struct Engine {
         addr.sin_port = UInt16(port).bigEndian
         return withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } } == 0
     }
+    private static func reaches6(_ port: Int) -> Bool {
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var addr = sockaddr_in6()
+        addr.sin6_family = sa_family_t(AF_INET6)
+        addr.sin6_addr = in6addr_loopback
+        addr.sin6_port = UInt16(port).bigEndian
+        return withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) } } == 0
+    }
+    /// The name to reach a port on this Mac by, or nil when nothing answers there. A program may listen on the Mac's
+    /// IPv4 loopback address (127.0.0.1) or only on its IPv6 one (::1, which is what "localhost" means to a Vite dev
+    /// server started without a host): both are tried, and the second is reached as `localhost`.
+    static func pageHost(port: Int) -> String? { reaches4(port) ? "127.0.0.1" : reaches6(port) ? "localhost" : nil }
+    static func answers(port: Int) -> Bool { pageHost(port: port) != nil }
 
     struct Started { let process: Process; let port: Int; let log: URL }
 

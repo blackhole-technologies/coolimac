@@ -13,7 +13,7 @@ import { join, sep } from 'node:path';
 import { ctx } from './context.ts';
 import { HttpError } from './teams.ts';
 import { detect, type RunPlan } from './detect.ts';
-import { answers, archive, download, githubApi, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
+import { answers, pageHost, archive, download, githubApi, installed, lastLines, listening, listeningPorts, memoryLimitMb, memoryMb, nativeDir, removeNativeDir, sealedShell, servePage, startProgram, stopRun, type NativeRun } from './native.ts';
 import { stopEgress } from './egress.ts';
 import { spawnSync } from 'node:child_process';
 import { asksClaude, findVideos, forThisMac, remember } from './catalog.ts';
@@ -168,7 +168,7 @@ async function bringUp(trial: Trial, started: NativeRun, kind: RunPlan['kind']):
     if (port === null && i % 3 === 2) for (const p of listeningPorts(started)) if (await answers(p)) { port = p; break; }
     if (port !== null) {
       const wide = listening(started).some((l) => l.wide);
-      setTrial(trial.id, { state: 'running', urls: [`http://127.0.0.1:${port}/`], note: kind === 'tab' ? 'It runs in the browser tab: nothing was installed into it, and none of its code runs on this Mac. If it does not look right, run it on the Mac instead.' : wide ? 'While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that.' : null });
+      setTrial(trial.id, { state: 'running', urls: [`http://${(await pageHost(port)) ?? '127.0.0.1'}:${port}/`], note: kind === 'tab' ? 'It runs in the browser tab: nothing was installed into it, and none of its code runs on this Mac. If it does not look right, run it on the Mac instead.' : wide ? 'While it runs, other devices on your network can reach it: it listens on every network address, and macOS has no way to stop a program doing that.' : null });
       watch(trial.id, started);
       return;
     }

@@ -119,3 +119,17 @@ test('videos made for another system than the Mac are left out, unless the team 
   assert.deepEqual(catalogOf(team.id)[0]!.videos.map((v) => v.id), ['aaaaaaaaaa1', 'bbbbbbbbbb2']);
   setShowsOtherSystems(team.id, false);
 });
+
+test('a page that answers only on the Mac\'s IPv6 loopback address is noticed, and reached as localhost', async () => {
+  const { createServer } = await import('node:http');
+  const { pageHost, answers } = await import('../src/native.ts');
+  const listen = (host: string): Promise<{ port: number; close: () => void }> => new Promise((done) => { const s = createServer((_q, r) => r.end('ok')); s.listen(0, host, () => done({ port: (s.address() as { port: number }).port, close: () => s.close() })); });
+  const six = await listen('::1'); const four = await listen('127.0.0.1');
+  try {
+    assert.equal(await pageHost(six.port), 'localhost');
+    assert.equal(await pageHost(four.port), '127.0.0.1');
+    assert.equal(await answers(six.port), true);
+    assert.equal((await fetch(`http://localhost:${six.port}/`)).status, 200);
+  } finally { six.close(); four.close(); }
+  assert.equal(await pageHost(six.port), null);
+});
