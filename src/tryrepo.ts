@@ -159,6 +159,7 @@ async function run(trial: Trial, ref: RepoRef): Promise<void> {
 
 /** Waits for a started program to answer, and records how that went. */
 async function bringUp(trial: Trial, started: NativeRun, kind: RunPlan['kind']): Promise<void> {
+  let startedAt: number | undefined;
   // A server: it is up when its own port answers, or when any port it opened answers (a program that ignores $PORT).
   let exited: number | null | undefined;
   started.child.on('exit', (code) => { exited = code; });
@@ -173,6 +174,17 @@ async function bringUp(trial: Trial, started: NativeRun, kind: RunPlan['kind']):
       return;
     }
     if (exited !== undefined) break;
+    // A start command that only builds or watches files never opens a page. Once it has been started for two and
+    // a half minutes with nothing of it listening, it is stopped and left ready to be typed to.
+    if (i % 10 === 9) {
+      const text = (() => { try { return readFileSync(started.log, 'utf8'); } catch { return ''; } })();
+      if (text.includes('[starting]')) startedAt ??= Date.now(); 
+      if (startedAt && Date.now() - startedAt > 150000 && listening(started).length === 0) {
+        stopRun(started); live.delete(trial.id);
+        setTrial(trial.id, { state: 'ready', kind: 'tool', note: `It was started, but opened no page in two and a half minutes: its start command may only build or watch files. It is ready to be typed to in its terminal. It printed: ${lastLines(started.log)}` });
+        return;
+      }
+    }
     // A program that finds its port taken may say so and carry on without ever opening a page.
     if (i % 5 === 4 && /address already in use|EADDRINUSE/i.test((() => { try { return readFileSync(started.log, 'utf8').slice(-6000); } catch { return ''; } })())) {
       stopRun(started); live.delete(trial.id);

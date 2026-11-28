@@ -252,6 +252,7 @@ final class TrialStore: ObservableObject {
 
     /// A server is up when its own port answers, or when any port it opened answers (a program that ignores $PORT).
     private func waitForServer(_ id: String, _ started: Engine.Started) async {
+        var startedAt: Date?
         for i in 0..<1800 {
             guard exists(id) else { Engine.stop(started.process); return }
             var port: Int? = Engine.answers(port: started.port) ? started.port : nil
@@ -266,6 +267,18 @@ final class TrialStore: ObservableObject {
                 return
             }
             if !started.process.isRunning { break }
+            // A start command that only builds or watches files never opens a page. Once it has been started for
+            // two and a half minutes with nothing of it listening, it is stopped and left ready to be typed to.
+            if i % 10 == 9 {
+                if startedAt == nil, (trials.first { $0.id == id }?.output ?? "").contains("[starting]") { startedAt = Date() }
+                if let startedAt, Date().timeIntervalSince(startedAt) > 150, Engine.listening(started.process).isEmpty {
+                    Engine.stop(started.process)
+                    processes[id] = nil
+                    let last = lastLines(id)
+                    update(id) { $0.state = .ready; $0.plan?.kind = "tool"; $0.note = "It was started, but opened no page in two and a half minutes: its start command may only build or watch files. It is ready to be typed to. It printed: \(last)" }
+                    return
+                }
+            }
             // A program that finds its port taken may say so and carry on without ever opening a page.
             if i % 5 == 4, String((trials.first { $0.id == id }?.output ?? "").suffix(6000)).range(of: "address already in use|EADDRINUSE", options: [.regularExpression, .caseInsensitive]) != nil {
                 Engine.stop(started.process)

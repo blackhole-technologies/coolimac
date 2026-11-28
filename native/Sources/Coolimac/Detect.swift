@@ -279,7 +279,10 @@ enum Detect {
                                 // The front-end part is set up with the package tool its own lock file names, when this Mac has it.
                                 let tool = (isFile(d, "bun.lock") || isFile(d, "bun.lockb")) && installed("bun") ? "bun" : isFile(d, "pnpm-lock.yaml") && installed("pnpm") ? "pnpm" : isFile(d, "yarn.lock") && installed("yarn") ? "yarn" : "npm"
                                 if tool != "npm" && !webTools.contains(tool) { webTools.append(tool) }
-                                let step = tool == "npm" ? "(cd \(rel) && (\(npmInstall)) && npm run build)" : "(cd \(rel) && \(tool) install && \(tool) run build)"
+                                // A front-end made from the usual Vue starter runs a type-check before building; when that check
+                                // fails with newer tools, its plain build (`build-only`) is used.
+                                let plain = matches("\"build-only\"\\s*:", read(d, "package.json") ?? "") ? " || \(tool) run build-only" : ""
+                                let step = tool == "npm" ? "(cd \(rel) && (\(npmInstall)) && (npm run build\(plain)))" : "(cd \(rel) && \(tool) install && (\(tool) run build\(plain)))"
                                 if matches("^[\\w./-]+$", rel) && !builds.contains(step) { builds.append(step) }
                                 break
                             }

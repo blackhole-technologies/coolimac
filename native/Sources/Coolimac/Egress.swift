@@ -62,8 +62,25 @@ enum Egress {
     }
 
     /// Resolves `host` and returns a public address for it, or the reason it is refused.
+    // A package tool can open hundreds of connections at once, and the Mac's name lookups then fail for a moment.
+    // A name just looked up is remembered for a minute, and a failed lookup is tried twice more before the name is
+    // said not to resolve.
+    private static let lookedLock = NSLock()
+    private static var looked: [String: (at: Date, address: String)] = [:]
     static func publicAddress(of host: String) -> Result<String, EngineError> {
         let name = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        lookedLock.lock(); let kept = looked[name]; lookedLock.unlock()
+        if let kept, Date().timeIntervalSince(kept.at) < 60 { return .success(kept.address) }
+        var result = lookUp(name)
+        for attempt in 1...2 {
+            guard case .failure(let e) = result, e.localizedDescription.contains("does not resolve") else { break }
+            usleep(useconds_t(200_000 * attempt))
+            result = lookUp(name)
+        }
+        if case .success(let address) = result { lookedLock.lock(); looked[name] = (Date(), address); lookedLock.unlock() }
+        return result
+    }
+    private static func lookUp(_ name: String) -> Result<String, EngineError> {
         var probe4 = in_addr(); var probe6 = in6_addr()
         if inet_pton(AF_INET, name, &probe4) == 1 || inet_pton(AF_INET6, name, &probe6) == 1 {
             return isPublic(name) ? .success(name) : .failure(.message("not a public address"))

@@ -226,7 +226,10 @@ function detectGo(dir: string, installed: (tool: string) => boolean = () => fals
           // The front-end part is set up with the package tool its own lock file names, when this Mac has it.
           const tool = (isFile(d, 'bun.lock') || isFile(d, 'bun.lockb')) && installed('bun') ? 'bun' : isFile(d, 'pnpm-lock.yaml') && installed('pnpm') ? 'pnpm' : isFile(d, 'yarn.lock') && installed('yarn') ? 'yarn' : 'npm';
           if (tool !== 'npm' && !webTools.includes(tool)) webTools.push(tool);
-          const step = tool === 'npm' ? `(cd ${rel} && (${NPM_INSTALL}) && npm run build)` : `(cd ${rel} && ${tool} install && ${tool} run build)`;
+          // A front-end made from the usual Vue starter runs a type-check before building; when that check fails with
+          // newer tools, its plain build (`build-only`) is used.
+          const plain = /"build-only"\s*:/.test(read(d, 'package.json') ?? '') ? ` || ${tool} run build-only` : '';
+          const step = tool === 'npm' ? `(cd ${rel} && (${NPM_INSTALL}) && (npm run build${plain}))` : `(cd ${rel} && ${tool} install && (${tool} run build${plain}))`;
           if (/^[\w./-]+$/.test(rel) && !builds.includes(step)) builds.push(step);
           break;
         }

@@ -56,8 +56,27 @@ export async function publicAddressOf(host: string, lookup: (h: string) => Promi
   return { address: addresses.find((a) => isIP(a) === 4) ?? addresses[0]! };
 }
 
+// A package tool can open hundreds of connections at once, and the Mac's name lookups then fail for a moment. A
+// name just looked up is remembered for a minute, lookups for the same name share one answer, and a failed lookup
+// is tried twice more before the name is said not to resolve.
+const looked = new Map<string, { at: number; addresses: string[] }>();
+const looking = new Map<string, Promise<string[]>>();
 async function systemLookup(host: string): Promise<string[]> {
-  return (await dns.lookup(host, { all: true })).map((a) => a.address);
+  const kept = looked.get(host);
+  if (kept && Date.now() - kept.at < 60000) return kept.addresses;
+  let job = looking.get(host);
+  if (!job) {
+    job = (async () => {
+      let last: unknown;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { const addresses = (await dns.lookup(host, { all: true })).map((a) => a.address); looked.set(host, { at: Date.now(), addresses }); return addresses; }
+        catch (e) { last = e; await new Promise((r) => setTimeout(r, 200 * (attempt + 1))); }
+      }
+      throw last;
+    })().finally(() => looking.delete(host));
+    looking.set(host, job);
+  }
+  return job;
 }
 
 // ---------- reading the destination
