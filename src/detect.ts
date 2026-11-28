@@ -70,7 +70,13 @@ function detectNode(dir: string, installed: (tool: string) => boolean, tab: bool
   // A repository whose scripts expect yarn or pnpm, on a Mac that has neither: the tool is fetched with npm into
   // the trial's own folder and used from there (excalidraw's scripts call yarn by name).
   let borrowed = false;
-  if (pm === 'npm') { const lock = has(dir, 'pnpm-lock.yaml') ? 'pnpm' : has(dir, 'yarn.lock') ? 'yarn' : null; if (lock) { pm = lock; borrowed = true; } }
+  // The tool is the one its lock file names, else the one its package.json names ("packageManager"), else pnpm
+  // for a workspace written in the `workspace:` way, which npm cannot install (dsh-browser, opencode).
+  if (pm === 'npm') {
+    const named = /"packageManager"\s*:\s*"(pnpm|yarn|bun)@/.exec(raw)?.[1] ?? null;
+    const want = has(dir, 'pnpm-lock.yaml') ? 'pnpm' : has(dir, 'yarn.lock') ? 'yarn' : (has(dir, 'bun.lockb') || has(dir, 'bun.lock')) ? 'bun' : named ?? (raw.includes('"workspace:') ? 'pnpm' : null);
+    if (want) { pm = want; borrowed = !installed(want); }
+  }
   const PRE = borrowed ? 'export PATH="$HOME/.tools/bin:$PATH" && ' : '';
   const fetched = borrowed ? `npm install -g --prefix "$HOME/.tools" --no-audit --no-fund ${pm} && ` : '';
   // A repository that ships its own node_modules (often committed from Windows) has launchers that are not

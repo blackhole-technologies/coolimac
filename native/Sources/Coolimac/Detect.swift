@@ -78,7 +78,13 @@ enum Detect {
         // A repository whose scripts expect yarn or pnpm, on a Mac that has neither: the tool is fetched with npm
         // into the trial's own folder and used from there (excalidraw's scripts call yarn by name).
         var borrowed = false
-        if pm == "npm", let lock = has(dir, "pnpm-lock.yaml") ? "pnpm" : has(dir, "yarn.lock") ? "yarn" : nil { pm = lock; borrowed = true }
+        // The tool is the one its lock file names, else the one its package.json names ("packageManager"), else
+        // pnpm for a workspace written in the `workspace:` way, which npm cannot install (dsh-browser, opencode).
+        if pm == "npm" {
+            let named = capture("\"packageManager\"\\s*:\\s*\"(pnpm|yarn|bun)@", raw)
+            let want = has(dir, "pnpm-lock.yaml") ? "pnpm" : has(dir, "yarn.lock") ? "yarn" : (has(dir, "bun.lockb") || has(dir, "bun.lock")) ? "bun" : named ?? (raw.contains("\"workspace:") ? "pnpm" : nil)
+            if let want { pm = want; borrowed = !installed(want) }
+        }
         let pre = borrowed ? "export PATH=\"$HOME/.tools/bin:$PATH\" && " : ""
         let fetched = borrowed ? "npm install -g --prefix \"$HOME/.tools\" --no-audit --no-fund \(pm) && " : ""
         // A repository that ships its own node_modules (often committed from Windows) has launchers that are not
