@@ -373,6 +373,10 @@ struct Engine {
         process.currentDirectoryURL = src
         var environment = sealedEnv(trial: real, tools: tools, port: port, proxy: proxy).merging(try loopbackHooks(real)) { $1 }
         if tools.contains("uv") { environment["UV_PYTHON_INSTALL_DIR"] = pythonStore.path }
+        // A database of its own (compiler's SQLite pen database): a file in the trial's folder that the program
+        // is told about the way compiler tells a pen, once the person has given the repository one.
+        let db = real.appendingPathComponent("data/app.db")
+        if FileManager.default.fileExists(atPath: db.path) { environment["DATABASE_URL"] = "file:\(db.path)"; environment["SQLITE_PATH"] = db.path }
         if tab { environment["COOLIMAC_TAB_SERVER"] = tabFolder.appendingPathComponent("server.mjs").path; environment["COOLIMAC_TAB_STORE"] = tabStore.path }
         process.environment = environment
         let pipe = Pipe()

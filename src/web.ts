@@ -18,7 +18,7 @@ import { teamNotificationSettings, saveTeamNotificationSettings, testNotificatio
 import { isFunctional } from './servers.ts';
 import { templates } from './services.ts';
 import { doorList } from './doors.ts';
-import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile, putOnline, takeOffline, onlineTarget, onlineButDown } from './tryrepo.ts';
+import { removeTrial, startTrial, trialArchive, trialOutput, trialShell, trialsOf, wakeTrial, runOnce, languages, runCode, trialFiles, readTrialFile, writeTrialFile, putOnline, takeOffline, onlineTarget, onlineButDown, setDatabase } from './tryrepo.ts';
 import { catalogOf, feedOf, forget, picksOf, setNote, setShowsOtherSystems, showsOtherSystems, asksClaude, setAsksClaude } from './catalog.ts';
 import { engineSealed, machineEnabled } from './machine.ts';
 import { relayLog, relayPorts } from './relay.ts';
@@ -246,6 +246,8 @@ async function handleUi(req: IncomingMessage, res: ServerResponse, url: URL): Pr
     requireRole('admin');
     return send(res, 200, fileMatch[2] === 'read' ? readTrialFile(teamId, fileMatch[1]!, String(body.path ?? '')) : writeTrialFile(teamId, fileMatch[1]!, String(body.path ?? ''), String(body.content ?? '')));
   }
+  const dbMatch = /^\/trials\/([\w-]+)\/database$/.exec(path);
+  if (dbMatch && method === 'POST') { requireRole('admin'); return send(res, 200, await setDatabase(teamId, dbMatch[1]!, body.on === true)); }
   const onlineMatch = /^\/trials\/([\w-]+)\/(online|offline)$/.exec(path);
   if (onlineMatch && method === 'POST') { requireRole('admin'); return send(res, 200, onlineMatch[2] === 'online' ? await putOnline(teamId, onlineMatch[1]!, typeof body.address === 'string' ? body.address : undefined) : takeOffline(teamId, onlineMatch[1]!)); }
   const onceMatch = /^\/trials\/([\w-]+)\/run$/.exec(path);

@@ -210,7 +210,10 @@ function prepare(dir: string, plan: Pick<RunPlan, 'tools'> & { kind?: RunPlan['k
   // uv fetches the Python a project needs once, into a folder every trial shares.
   const uv = plan.tools.includes('uv');
   writeFileSync(profile, sealProfile(real, proxy, [...toolFolders(plan.tools), ...(tab ? tabReadable() : [])], [...(tab ? [tabStore()] : []), ...(uv ? [pythonStore()] : [])]));
-  return { real, profile, extra: { ...(tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {}), ...(uv ? { UV_PYTHON_INSTALL_DIR: pythonStore() } : {}) } };
+  // A database of its own (compiler's SQLite pen database): a file in the trial's folder that the program is told
+  // about the way compiler tells a pen, once the person has given the repository one.
+  const db = join(real, 'data', 'app.db');
+  return { real, profile, extra: { ...(tab ? { COOLIMAC_TAB_SERVER: tabServer(), COOLIMAC_TAB_STORE: tabStore() } : {}), ...(uv ? { UV_PYTHON_INSTALL_DIR: pythonStore() } : {}), ...(existsSync(db) ? { DATABASE_URL: `file:${db}`, SQLITE_PATH: db } : {}) } };
 }
 
 function projectFolder(real: string, folder?: string): string {

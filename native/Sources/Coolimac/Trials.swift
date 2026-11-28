@@ -29,6 +29,8 @@ struct Trial: Identifiable {
     /// A command typed to a tool is running.
     var busy: Bool = false
 
+    /// Whether it has been given a SQLite database of its own (a file in its folder).
+    var database = false
     /// The YouTube videos its README points to that exist and can be played.
     var videos: [Video] = []
     /// The branch that was fetched.
@@ -216,6 +218,31 @@ final class TrialStore: ObservableObject {
         parts.queryItems = [URLQueryItem(name: "online", value: trial.repo), URLQueryItem(name: "branch", value: trial.branch), URLQueryItem(name: "dir", value: trial.directory.isEmpty ? "/" : "/" + trial.directory), URLQueryItem(name: "stack", value: trial.plan?.stack ?? "")]
         update(id) { $0.onlineNote = "" }
         if let url = parts.url { NSWorkspace.shared.open(url) }
+    }
+
+    /// Gives a tried repository a SQLite database (a file in its own folder, told to its program as DATABASE_URL and
+    /// SQLITE_PATH from its next start; a `db/seed.sql` in the repository is run into it once), or takes it away,
+    /// which deletes the file. A running program is started again so that it sees the change.
+    func setDatabase(_ id: String, _ on: Bool) {
+        guard let trial = trials.first(where: { $0.id == id }), let plan = trial.plan, plan.stack != "page", trial.state != .working, !trial.busy else { return }
+        let data = folder(id).appendingPathComponent("data", isDirectory: true)
+        let file = data.appendingPathComponent("app.db")
+        if on {
+            guard !FileManager.default.fileExists(atPath: file.path) else { update(id) { $0.database = true }; return }
+            try? FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+            update(id) { $0.database = true }
+            let wasRunning = trial.state == .running && trial.port != nil
+            if wasRunning { stop(id) }
+            if FileManager.default.fileExists(atPath: project(trial).appendingPathComponent("db/seed.sql").path) { type("sqlite3 \"$SQLITE_PATH\" < db/seed.sql", to: id) }
+            if wasRunning { Task { while trials.first(where: { $0.id == id })?.busy == true { try? await Task.sleep(nanoseconds: 300_000_000) }; wake(id) } }
+        } else {
+            let wasRunning = trial.state == .running && trial.port != nil
+            if wasRunning { stop(id) }
+            try? FileManager.default.removeItem(at: data)
+            update(id) { $0.database = false }
+            if wasRunning { wake(id) }
+        }
     }
 
     /// Wakes a sleeping (or stopped) trial: its program is started again from the files already there; nothing is

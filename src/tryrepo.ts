@@ -7,7 +7,7 @@
 // This file asks GitHub's interface for the default branch and the licence, then downloads the files. Nothing of
 // the repository is run outside the seal.
 import type { Server as HttpServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, sep } from 'node:path';
 import { ctx } from './context.ts';
@@ -338,6 +338,35 @@ async function limited(dir: string, plan: RunPlan, project?: string): Promise<{ 
   return { output: output.slice(-200_000), code: code ?? null, stopped };
 }
 
+// ---------- a database of its own (compiler's pen databases, the one that needs no server: SQLite)
+
+/** Whether a trial has been given a database. */
+export const hasDatabase = (uuid: string): boolean => existsSync(join(nativeDir(uuid), 'data', 'app.db'));
+/**
+ * Gives a tried repository a SQLite database: a file in its own folder, which its program is told about through
+ * DATABASE_URL and SQLITE_PATH from its next start. A `db/seed.sql` in the repository is run into it once, as
+ * compiler does. A running program is started again so that it sees it. Taking it away deletes the file.
+ */
+export async function setDatabase(teamId: number, uuid: string, on: boolean): Promise<{ database: boolean; seeded: boolean }> {
+  const trial = owned(teamId, uuid);
+  if (!trial.stack || trial.stack === 'page' || trial.state === 'building' || trial.state === 'cannot') throw new HttpError(409, 'There is nothing here to give a database to.');
+  const dir = nativeDir(trial.uuid);
+  const file = join(dir, 'data', 'app.db');
+  let seeded = false;
+  if (on && !existsSync(file)) {
+    mkdirSync(join(dir, 'data'), { recursive: true });
+    writeFileSync(file, '');
+    const project = projectOf(trial);
+    if (existsSync(join(project, 'db', 'seed.sql'))) {
+      const r = await limited(dir, { stack: trial.stack as RunPlan['stack'], kind: 'tool', why: '', install: null, start: 'sqlite3 "$SQLITE_PATH" < db/seed.sql', pageFolders: [], tools: trial.tools ?? [], hint: null }, project);
+      seeded = r.code === 0;
+    }
+  } else if (!on && existsSync(file)) rmSync(join(dir, 'data'), { recursive: true, force: true });
+  // A program that is running is started again, so that it is told about the database (or no longer is).
+  if (trial.state === 'running' && (trial.kind === 'server' || trial.kind === 'tab')) { stop(trial.id); setTrial(trial.id, { state: 'asleep', urls: [] }); await wakeTrial(teamId, uuid); }
+  return { database: on, seeded };
+}
+
 // ---------- a tried repository's files, to read and change (compiler's editor, kept plain)
 
 const NOT_SOURCE = new Set(['node_modules', '.venv', 'venv', '.git', 'target', 'dist', 'build', '.next', '__pycache__', '.cache', 'vendor']);
@@ -443,7 +472,7 @@ export async function wakeTrial(teamId: number, uuid: string, command?: string):
 
 export function trialsOf(teamId: number): Array<Trial & { application_path: string | null; status: string | null; output: boolean; terminal: boolean; files: boolean }> {
   return ctx().store.all('trials').filter((t) => t.team_id === teamId).sort((a, b) => b.id - a.id)
-    .map((t) => ({ ...t, videos: t.videos ? forThisMac(teamId, t.videos) : t.videos, application_path: null, status: null, output: !!t.stack && t.stack !== 'page', terminal: !!t.stack && t.stack !== 'page' && t.state !== 'building' && t.state !== 'cannot', files: !!t.stack && t.state !== 'building' && t.state !== 'cannot' }));
+    .map((t) => ({ ...t, database: (() => { try { return hasDatabase(t.uuid); } catch { return false; } })(), videos: t.videos ? forThisMac(teamId, t.videos) : t.videos, application_path: null, status: null, output: !!t.stack && t.stack !== 'page', terminal: !!t.stack && t.stack !== 'page' && t.state !== 'building' && t.state !== 'cannot', files: !!t.stack && t.state !== 'building' && t.state !== 'cannot' }));
 }
 
 function owned(teamId: number, uuid: string): Trial {

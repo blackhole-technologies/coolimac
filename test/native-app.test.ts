@@ -40,6 +40,8 @@ const CASES: Record<string, Record<string, string>> = {
   'go: embeds web files that must be built first': { 'go.mod': 'module example.com/panel\n\ngo 1.22\n', 'main.go': 'package main\nimport (\n\t"embed"\n\t"net/http"\n)\n//go:embed web/dist\nvar files embed.FS\nfunc main() { http.ListenAndServe(":8080", http.FileServer(http.FS(files))) }\n', 'web/package.json': pkg({ scripts: { build: 'vite build' }, devDependencies: { vite: '^6' } }) },
   'node: pnpm with its own list of build scripts': { 'package.json': JSON.stringify({ name: 'x', scripts: { dev: 'vite' }, devDependencies: { vite: '^6', tailwindcss: '^4' }, pnpm: { onlyBuiltDependencies: ['esbuild'] } }), 'pnpm-lock.yaml': '' },
   'node: a Tauri desktop app': { 'package.json': JSON.stringify({ name: 'x', scripts: { dev: 'pnpm tauri dev', build: 'vite build' }, devDependencies: { vite: '^6', '@tauri-apps/cli': '^2' } }) },
+  'php: a Laravel app with a package.json for its assets': { 'artisan': '#!/usr/bin/env php\n', 'composer.json': '{}', 'package.json': pkg({ scripts: { dev: 'vite', build: 'vite build' }, devDependencies: { vite: '^6' } }) },
+  'ruby: a Rails app with a package.json for its assets': { 'Gemfile': "source 'https://rubygems.org'\ngem 'rails'\n", 'config.ru': 'run Rails.application\n', 'package.json': pkg({ scripts: { build: 'webpack' } }) },
   'node: names its package tool': { 'package.json': JSON.stringify({ name: 'x', packageManager: 'bun@1.2.0', scripts: { dev: 'vite' }, devDependencies: { vite: '^6', tailwindcss: '^4' } }) },
   'node: a workspace written the workspace: way': { 'package.json': JSON.stringify({ name: 'x', scripts: { dev: 'node server.js' }, dependencies: { '@x/core': 'workspace:^' } }) },
   'node: yarn.lock': { 'package.json': pkg({ scripts: { start: 'yarn --cwd ./app start' } }), 'yarn.lock': '' },
@@ -235,4 +237,8 @@ test('native app: videos made for another system than the Mac are left out, by t
   const said = swift(['--other-system', ...titles]).trim().split('\n');
   assert.deepEqual(said, titles.map((t) => `${forOtherSystem(t) ? 'left out' : 'kept'}: ${t}`));
   assert.equal(said.filter((l) => l.startsWith('left out')).length, 6);
+});
+
+test('native app: a program is told of a SQLite database only once the trial has one, and can use it', { skip: !built && 'the native app is not built' }, () => {
+  assert.equal(swift(['--database-check']).trim(), 'before: url=[]\nafter: 42\nurl kind=file');
 });

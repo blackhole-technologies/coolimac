@@ -31,9 +31,12 @@ async function startApp(port?: string): Promise<{ server: ChildProcess; base: st
 }
 /** Asks Coolimac's own port for a page by the name it was put online under, as a browser going to that address would. */
 const askAt = (port: string, address: string): Promise<{ status: number; body: string }> => new Promise((done) => {
-  const req = request({ host: '127.0.0.1', port: Number(port), path: '/', headers: { host: `${address}:${port}` } }, (res) => { let body = ''; res.on('data', (b: Buffer) => { body += b.toString(); }); res.on('end', () => done({ status: res.statusCode ?? 0, body })); });
+  const req = request({ host: '127.0.0.1', port: Number(port), path: '/', headers: { host: `${address}:${port}`, accept: 'text/html,application/xhtml+xml', 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15' } }, (res) => { let body = ''; res.on('data', (b: Buffer) => { body += b.toString(); }); res.on('end', () => done({ status: res.statusCode ?? 0, body })); });
   req.on('error', () => done({ status: 0, body: '' })); req.end();
 });
+/** Whether two answers are the same page: the same title when they have one (a page may differ in small ways from one request to the next), else the same text. */
+const title = (body: string): string | null => /<title>([^<]*)<\/title>/i.exec(body)?.[1] ?? null;
+const samePage = (a: string, b: string): boolean => (title(a) !== null && title(b) !== null ? title(a) === title(b) : a === b);
 async function until(what: () => Promise<boolean>, seconds: number): Promise<boolean> { for (let i = 0; i < seconds; i++) { if (await what()) return true; await sleep(1000); } return false; }
 
 let app = await startApp();
@@ -48,7 +51,15 @@ try {
   await page.fill('#auth input[name=name]', 'Owner'); await page.fill('#auth input[name=email]', 'owner@example.com'); await page.fill('#auth input[name=password]', 'a-proof-password');
   await page.click('#auth button');
   await page.waitForSelector('#try input[name=url]');
-  await page.fill('#try input[name=url]', repo); await page.click('#try button');
+  const handover = process.argv.includes('--handover');
+  if (handover) {
+    // The address the Mac app opens when its "Put it online…" is pressed.
+    await page.goto(`${app.base}/?online=${repo}&branch=${process.argv[process.argv.indexOf('--handover') + 1] ?? 'main'}&dir=/&stack=go`);
+    await page.waitForSelector('.modal input[name=address]');
+    check(true, `the hand-over address opened "Put it online" for ${repo}, offering ${await page.inputValue('.modal input[name=address]')}`);
+    await page.locator('.modal button.primary').click();
+    await page.locator('.overlay').waitFor({ state: 'detached', timeout: 60000 });
+  } else { await page.fill('#try input[name=url]', repo); await page.click('#try button'); }
   const row = page.locator('tr', { hasText: repo }).first();
   await row.waitFor({ timeout: 20000 });
   let text = '';
@@ -56,17 +67,19 @@ try {
   check(text.includes('Running'), `${repo} was tried and reads: ${text.slice(text.indexOf('Running') >= 0 ? text.indexOf('Running') : 0, 80)}`);
   const before = await askAt(app.port, address);
 
-  await row.locator('[data-online]').click();
-  await page.waitForSelector('.modal input[name=address]');
-  check((await page.inputValue('.modal input[name=address]')) === address, `"Put it online" offers the address ${address}`);
-  await page.locator('.modal button.primary').click();
-  await page.locator('.overlay').waitFor({ state: 'detached', timeout: 60000 });
+  if (!handover) {
+    await row.locator('[data-online]').click();
+    await page.waitForSelector('.modal input[name=address]');
+    check((await page.inputValue('.modal input[name=address]')) === address, `"Put it online" offers the address ${address}`);
+    await page.locator('.modal button.primary').click();
+    await page.locator('.overlay').waitFor({ state: 'detached', timeout: 60000 });
+  }
   await page.waitForSelector('[data-offline]');
   const ownAddress = (await row.locator('a', { hasText: 'Open' }).first().getAttribute('href'))!;
-  const own = await context.request.get(ownAddress).then((r) => r.text());
+  const own = await context.request.get(ownAddress, { headers: { accept: 'text/html,application/xhtml+xml' } }).then((r) => r.text());
   const through = await askAt(app.port, address);
-  check(through.status === 200 && through.body === own && through.body !== before.body, `it answers at http://${address}:${app.port}/ with its own page (${through.body.length} characters, the same as its own port gives)`);
-  check((await askAt(app.port, 'localhost')).body !== own, "Coolimac's own page is still what its own name gives");
+  check(through.status === 200 && samePage(through.body, own) && (handover || !samePage(through.body, before.body)), `it answers at http://${address}:${app.port}/ with its own page (title "${title(through.body) ?? 'none'}", the same as its own port gives)`);
+  check(!samePage((await askAt(app.port, 'localhost')).body, own), "Coolimac's own page is still what its own name gives");
 
   // Its program is killed from outside: it is started again by itself.
   // The program is found by the port it listens on.
@@ -74,14 +87,14 @@ try {
   for (const pid of pids) { try { process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ } }
   const down = await until(async () => (await askAt(app.port, address)).status !== 200, 15);
   check(down, `after its program was killed (${pids.length} processes), its address stops answering with its page`);
-  const back = await until(async () => { const r = await askAt(app.port, address); return r.status === 200 && r.body === own; }, 240);
+  const back = await until(async () => { const r = await askAt(app.port, address); return r.status === 200 && samePage(r.body, own); }, 240);
   check(back, 'it was started again by itself and answers at its address again');
 
   // Coolimac itself is stopped and started: what is online comes back with it.
   app.server.kill('SIGTERM');
   await sleep(3000);
   app = await startApp(app.port);
-  const again = await until(async () => { const r = await askAt(app.port, address); return r.status === 200 && r.body === own; }, 300);
+  const again = await until(async () => { const r = await askAt(app.port, address); return r.status === 200 && samePage(r.body, own); }, 300);
   check(again, 'after Coolimac was stopped and started, it came back online at the same address by itself');
 
   await page.goto(app.base + '/');
@@ -90,7 +103,7 @@ try {
   if (await page.locator('#auth input[name=email]').count()) { await page.fill('#auth input[name=email]', 'owner@example.com'); await page.fill('#auth input[name=password]', 'a-proof-password'); await page.click('#auth button'); await page.waitForSelector('#try input[name=url]'); }
   await page.locator('[data-offline]').first().click();
   await page.waitForSelector('[data-online]');
-  check((await askAt(app.port, address)).body !== own, '"Take offline" closes the address');
+  check(!samePage((await askAt(app.port, address)).body, own), '"Take offline" closes the address');
 } catch (e) {
   failures++; console.log(`FAIL the check stopped: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`);
 } finally {

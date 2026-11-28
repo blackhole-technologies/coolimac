@@ -49,6 +49,28 @@ enum Main {
             } else { print(ProjectFiles.list(project).joined(separator: "\n")) }
             exit(0)
         }
+        // Runs one command in a scratch trial through the engine, with and without a database file, and prints what
+        // the command saw: the check of the database's env without the window.
+        if args.contains("--database-check") {
+            let id = "scratch" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            let trial = Engine.trialsRoot.appendingPathComponent(id, isDirectory: true)
+            let src = trial.appendingPathComponent("src", isDirectory: true)
+            try? FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+            func run(_ command: String) -> String {
+                let lock = NSLock(); var out = ""
+                guard let started = try? Engine.runSealed(trial: trial, folder: src, tools: [], command: command, onOutput: { t in lock.lock(); out += t; lock.unlock() }) else { return "could not start" }
+                started.process.waitUntilExit(); Thread.sleep(forTimeInterval: 0.3)
+                lock.lock(); defer { lock.unlock() }
+                return out.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            print("before: \(run("echo \"url=[$DATABASE_URL]\""))")
+            try? FileManager.default.createDirectory(at: trial.appendingPathComponent("data"), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: trial.appendingPathComponent("data/app.db").path, contents: nil)
+            print("after: \(run("sqlite3 \"$SQLITE_PATH\" \"create table t(x); insert into t values (42); select x from t;\" && echo \"url kind=${DATABASE_URL%%:*}\""))")
+            Engine.removeFolder(of: id)
+            Egress.stop()
+            exit(0)
+        }
         // Says, for each title given, whether the app would leave it out as made for another system than the Mac.
         if let i = args.firstIndex(of: "--other-system") { for t in args[(i + 1)...] { print("\(Catalog.forOtherSystem(t) ? "left out" : "kept"): \(t)") }; exit(0) }
         // Asks the real Claude about the videos kept for one repository of the catalog, through the judge's own code,
@@ -264,6 +286,13 @@ struct Detail: View {
                             Button("Videos (\(trial.videos.count))") { VideosWindow.open(store, repo: trial.repo, directory: trial.directory, videos: trial.videos) }.accessibilityLabel("Videos").accessibilityIdentifier("videos")
                         }
                         if trial.inTab && trial.state != .working { Button("Run on the Mac instead") { store.runOnMac(trial.id) }.accessibilityLabel("Run on the Mac instead").accessibilityIdentifier("run-on-mac") }
+                        if trial.hasFiles && trial.plan?.stack != "page" && trial.state != .working {
+                            Menu(trial.database ? "Database: SQLite" : "Database") {
+                                if trial.database { Button("Take it away (deletes what is in it)") { store.setDatabase(trial.id, false) } }
+                                else { Button("Give it a SQLite database of its own") { store.setDatabase(trial.id, true) } }
+                            }
+                            .fixedSize().help("A file in its folder, told to its program as DATABASE_URL and SQLITE_PATH. Postgres and MySQL are not offered: their servers are not on this Mac.").accessibilityLabel("Database").accessibilityIdentifier("database")
+                        }
                         if trial.hasFiles && trial.state != .working { Button("Files…") { FilesWindow.open(store, trial) }.accessibilityLabel("Files").accessibilityIdentifier("files") }
                         if trial.hasFiles && trial.state != .working { Button("Put it online…") { store.putOnline(trial.id) }.accessibilityLabel("Put it online").accessibilityIdentifier("put-online") }
                         if trial.hasFiles && trial.state != .working { Button("Keep a copy…") { keep(trial) }.accessibilityLabel("Keep a copy").accessibilityIdentifier("keep-a-copy") }

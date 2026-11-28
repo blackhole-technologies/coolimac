@@ -62,7 +62,7 @@ try {
     const row = page.locator('tr', { hasText: name }).first();
     try { await row.waitFor({ timeout: 20000 }); } catch { console.log(`${repo}\n   refused before starting: ${((await page.textContent('.toast')) ?? 'no message').trim()}`); failed++; continue; }
     let text = '';
-    for (let i = 0; i < 1500; i++) { text = ((await row.textContent()) ?? '').replace(/\s+/g, ' '); if (!text.includes('Working')) break; await sleep(1000); }
+    for (let i = 0; i < Number(process.env.PROVE_WAIT ?? 1500); i++) { text = ((await row.textContent()) ?? '').replace(/\s+/g, ' '); if (!text.includes('Working')) break; await sleep(1000); }
     const secs = Math.round((Date.now() - t0) / 1000);
     const state = ['Running', 'Ready: type to it', 'Cannot run here', 'Failed', 'Ran and stopped', 'Working'].find((s) => text.includes(s)) ?? 'unknown';
     console.log(`${repo}\n   ${state} after ${secs}s. ${text.replace(/ (Open|Output|Terminal|Keep a copy|Remove)\b/g, '').trim().slice(0, 420)}`);
@@ -185,6 +185,21 @@ try {
     for (let i = 0; i < 60; i++) { await sleep(1000); typed = ((await page.textContent('[data-code-out]')) ?? '').trim(); if (typed && typed !== 'Running.') break; }
     console.log(`   Python typed into the page (a sum, then an attempt to list the home folder): ${typed.replace(/\s+/g, ' ').slice(0, 160)}`);
     await page.screenshot({ path: join(shots, 'real-write-code.png'), fullPage: true });
+  }
+  // A database of its own.
+  if (process.env.PROVE_DB && (await page.locator('[data-db]').count())) {
+    await page.locator('[data-db]').first().click(); await page.waitForSelector('.modal');
+    await page.locator('.modal button.primary').click();
+    await page.locator('.overlay').waitFor({ state: 'detached', timeout: 60000 });
+    await page.waitForSelector('[data-db][data-has="1"]');
+    console.log(`   the Database button now reads: ${((await page.locator('[data-db]').first().textContent()) ?? '').trim()}`);
+    await page.locator('[data-once]').first().click(); await page.waitForSelector('.modal input[name=command]');
+    await page.fill('.modal input[name=command]', 'sqlite3 "$SQLITE_PATH" "create table notes(t); insert into notes values (\'kept in its own file\'); select t from notes;" && echo "DATABASE_URL=$DATABASE_URL" | sed "s|/.*/native/[a-z0-9]*|<its folder>|"');
+    await page.locator('.modal button.primary').click();
+    let out = '';
+    for (let i = 0; i < 60; i++) { await sleep(1000); out = ((await page.textContent('[data-once-out]')) ?? '').trim(); if (out && out !== 'Running.') break; }
+    console.log(`   a command run in it used the database: ${out.replace(/\s+/g, ' ').slice(0, 200)}`);
+    await page.goto(base + '/'); await page.waitForSelector('#try input[name=url]');
   }
   // One command, run once with limits.
   if (process.env.PROVE_COMMAND && (await page.locator('[data-once]').count())) {

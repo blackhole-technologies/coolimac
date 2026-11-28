@@ -22,6 +22,7 @@
 | J17 | From GitTube: a videos page with every video of every repository tried, and daily picks (up to ten videos and eight Shorts, at most three from one repository, nothing repeated within thirty days while there is something else). Chosen by rule, not by GitTube's AI judge | done, both apps | 2026-11-28 |
 | J18 | The owner's rule of 28 November: Coolimac is for the Mac. Videos made for another system (their title names Windows, Linux, Android or the like and not the Mac) are never shown in the Mac app, and are left out of the web app unless its one setting on the Videos page is switched on | done, both apps | 2026-11-28 |
 | J19 | From GitTube: asking Claude which found videos are really about the repository. Off unless switched on (a checkbox on the web app's Videos page, a toggle in the Mac app's Videos window), because each use spends the owner's Claude usage | done, both apps. Run once for real from each app's judge code on N3rson/Solar-System-3D: the unrelated "Solar System 3D simulation on Python 3" was dropped by both, and in the web app's run a video naming the repository was kept. The switches themselves were not pressed | 2026-11-28 |
+| J20 | From compiler's pen databases, the one that needs no server: a tried repository can be given a SQLite database of its own (a file in its folder, told to its program as DATABASE_URL and SQLITE_PATH, seeded once from `db/seed.sql`, deleted when taken away). Postgres and MySQL are not offered: their servers are not on this Mac | done, both apps. **Not committed** (the owner asked on 28 November whether commits and pushes should be happening; none since) | 2026-11-28 |
 | J12 | From compiler: write code and run it, in the languages this Mac has (13 here), once, inside the seal, with the limits | done, both apps | 2026-11-28 |
 | J9 | From compiler's sleeping pens, without Docker: a running program nobody has a connection to for 20 minutes is stopped; its files are kept; Wake starts it again | done, both apps | 2026-11-28 |
 | J10 | From compiler's single runs, without Docker: one command run once inside the seal, with a time limit (10 minutes) and the memory limit | done, both apps | 2026-11-28 |
@@ -104,6 +105,20 @@ Ten more, Mac app only, 28 November. The record of this batch is less clean than
 
 With these, thirty-four repositories from the owner's list have been tried. Of the first twenty-four: twenty run or are ready, three are stopped with a plain reason, one fails. Of these ten: one runs, two are turned away plainly, and seven fail or are unknown.
 
+Twenty-one more, web app only (a fresh copy in a hidden WebKit browser, `scripts/prove-real.ts`, up to seven minutes each), 28 November. **Not committed.**
+
+| Repositories | What happened |
+|---|---|
+| Graphify-Labs/graphify, JustVugg/colibri, ruvnet/RuView | installed as Python tools; ready to type to. Nothing was typed to them |
+| dolthub/dolt | turned away: nothing to run at the top of the repository (its Go code is in a folder below) |
+| lightpanda-io/browser | turned away: it only says how to run in Docker |
+| clash-verge-rev/clash-verge-rev | turned away: a Tauri desktop app |
+| coollabsio/coolify, bagisto/bagisto, monicahq/monica, firefly-iii/firefly-iii, krayin/laravel-crm, BookStackApp/BookStack | PHP apps. At first mistaken for Node projects and failed with raw errors (two landed as "ready" with nothing to run); now turned away saying they need PHP, its packages and a database server. Seen on a second run of all six |
+| huginn/huginn, mastodon/mastodon, forem/forem, we-promise/sure | Ruby on Rails apps; the same mistake and the same fix. Seen on a second run of all four |
+| morluto/rea, NousResearch/hermes-agent, deepseek-ai/deepseek-harness, openclaw/openclaw, reactive-resume/reactive-resume | **fail** while installing or starting, each with an error of its own that was not looked into |
+
+With these, fifty-five repositories from the owner's list have been tried in one app or the other: twenty-four run or are ready to type to, eighteen are turned away or stopped with a plain reason, thirteen fail or are unknown. Not tried: ComfyUI, stable-diffusion-webui, llama.cpp and langflow (each downloads many gigabytes; left for the owner to say), and the thirteen storytold/* repositories.
+
 Faults these found, none of which the session's own example projects had shown:
 
 1. Both apps forced production mode, so npm left out build tools (Vite itself).
@@ -134,6 +149,8 @@ Faults these found, none of which the session's own example projects had shown:
 25. A workspace project that names its own package tool in package.json was installed with npm, which cannot install it (dsh-browser, opencode). The named tool is now used.
 26. A fault of the session's own: an option given to pnpm to run every build script clashed with projects that list their own (cc-switch). Removing it broke satnaing/shadcn-admin, which had run before; the rule is now to force them only when the project lists none, and to stop pnpm re-checking packages at start. shadcn-admin was run again afterwards and reads Running.
 27. A project whose start command launches Tauri was treated as a web project and failed. It is now turned away as a desktop app.
+28. PHP (Laravel) and Ruby on Rails apps carry a package.json for their page assets and were taken for Node projects; they failed with raw errors or were shown as ready with nothing to run. Both apps now recognise them and say what they need.
+
 
 Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in both apps (N3rson/Solar-System-3D: the tab run was replaced by a sealed run that reads Running); Remove in both apps, with the trial folder count going to 0 (stefanprodan/podinfo in both; N3rson/Solar-System-3D in the web app).
 
@@ -166,6 +183,9 @@ Both files editors have a test that they list only the project's own text files 
 | Made for the Mac | yt-dlp/yt-dlp: with the setting off, none of the listed videos named Windows, Linux or Android; with it on, two Windows install videos appeared | through the code its Videos window uses (`Coolimac --picks --all`): 35 videos, none made for another system; the two Windows videos still in its saved file are dropped as the file is read. The window's own rows could not be read as text. A test holds both apps to the same answer for twelve titles |
 
 | Online on this Mac | `node scripts/prove-online.ts QuantumNous/new-api`, every step passed: tried in the page; "Put it online" offered `new-api.localhost`; that address, asked of Coolimac's own port, gave the program's own page; the program was killed and came back at the address by itself; Coolimac was stopped and started and it came back by itself; "Take offline" closed the address | its "Put it online…" button opens the web app at the hand-over address, which now starts the repository there and puts it online. That path was not run after this change |
+
+| A database of its own | yt-dlp/yt-dlp in the page: Database pressed, the button then read "Database: SQLite", and a command run in it stored a row and read it back, with DATABASE_URL pointing into its own folder. `test/code.test.ts` covers seeding, the program being told, and taking it away | through the engine (`Coolimac --database-check`, and a test that runs it): no database is told of before, and after one is given a command stored 42 and read it back. The window's Database menu was not pressed |
+| Online, handed over from the Mac app | `node scripts/prove-online.ts stefanprodan/podinfo --handover master`, every step passed: the hand-over address opened "Put it online", the repository was fetched and put online at `podinfo.localhost`, came back after its program was killed and after Coolimac restarted, and was taken offline | its button was not pressed in that run |
 
 Sleeping is judged by whether anything holds a connection to the program's port, looked at every 5 seconds; a visit shorter than that between looks can be missed. With the real 20-minute setting it was not waited out.
 

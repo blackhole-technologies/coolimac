@@ -133,3 +133,81 @@ test('a page that answers only on the Mac\'s IPv6 loopback address is noticed, a
   } finally { six.close(); four.close(); }
   assert.equal(await pageHost(six.port), null);
 });
+
+test('a repository can be given a SQLite database of its own: seeded once, told to its program, kept in its folder, and taken away', async () => {
+  const { mkdirSync, writeFileSync, existsSync } = await import('node:fs');
+  const { setDatabase, runOnce, hasDatabase } = await import('../src/tryrepo.ts');
+  const team = ctx().store.all('teams')[0]!;
+  const trial = ctx().store.insert('trials', { team_id: team.id, repo: 'someone/with-data', branch: 'main', directory: '/', licence: null, description: null, application_id: null, pack: null, why: null, state: 'ready', note: null, urls: [], stack: 'python', kind: 'tool', tools: ['python3'], hint: null });
+  const dir = join(ctx().dataDir, 'native', trial.uuid);
+  mkdirSync(join(dir, 'src', 'db'), { recursive: true });
+  writeFileSync(join(dir, 'src', 'db', 'seed.sql'), "create table greetings(word text); insert into greetings values ('from the seed');");
+  assert.equal((await runOnce(team.id, trial.uuid, 'echo "url=[$DATABASE_URL]"')).output.trim(), 'url=[]', 'no database is told of before one is given');
+  assert.deepEqual(await setDatabase(team.id, trial.uuid, true), { database: true, seeded: true });
+  assert.equal(hasDatabase(trial.uuid), true);
+  assert.equal((await runOnce(team.id, trial.uuid, 'sqlite3 "$SQLITE_PATH" "select word from greetings"')).output.trim(), 'from the seed');
+  const told = (await runOnce(team.id, trial.uuid, 'python3 -c "import os, sqlite3; p = os.environ[\'DATABASE_URL\']; c = sqlite3.connect(os.environ[\'SQLITE_PATH\']); c.execute(\'insert into greetings values (?)\', (\'from its program\',)); c.commit(); print(p.startswith(\'file:\'), c.execute(\'select count(*) from greetings\').fetchone()[0])"')).output.trim();
+  assert.equal(told, 'True 2');
+  assert.equal(existsSync(join(dir, 'data', 'app.db')), true, 'the file is in the trial\'s own folder');
+  assert.deepEqual(await setDatabase(team.id, trial.uuid, false), { database: false, seeded: false });
+  assert.equal(existsSync(join(dir, 'data')), false);
+  assert.equal((await runOnce(team.id, trial.uuid, 'echo "url=[$DATABASE_URL]"')).output.trim(), 'url=[]');
+});
+
+test('online on this Mac: a program answers at its own address through Coolimac, is started again when it is killed, and the address closes when it is taken offline', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { request } = await import('node:http');
+  const { execFileSync } = await import('node:child_process');
+  const { createApp } = await import('../src/web.ts');
+  const { wakeTrial, putOnline, takeOffline } = await import('../src/tryrepo.ts');
+  const team = ctx().store.all('teams')[0]!;
+  // A small program of the test's own stands in for a repository's: it says which start it is on each time it is started.
+  const trial = ctx().store.insert('trials', { team_id: team.id, repo: 'someone/kept-up', branch: 'main', directory: '/', licence: null, description: null, application_id: null, pack: null, why: null, state: 'exited', note: null, urls: [], stack: 'node', kind: 'server', tools: ['node'], hint: null });
+  const src = join(ctx().dataDir, 'native', trial.uuid, 'src');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, 'package.json'), JSON.stringify({ name: 'kept-up', scripts: { start: 'node server.js' } }));
+  writeFileSync(join(src, 'server.js'), "const fs = require('fs'); const n = (fs.existsSync('starts') ? Number(fs.readFileSync('starts', 'utf8')) : 0) + 1; fs.writeFileSync('starts', String(n));\nrequire('http').createServer((q, r) => r.end('<title>kept up</title>start ' + n)).listen(process.env.PORT, '127.0.0.1');\n");
+  const app = createApp();
+  await new Promise<void>((done) => app.listen(0, '127.0.0.1', () => done()));
+  const port = (app.address() as { port: number }).port;
+  const ask = (host: string): Promise<{ status: number; body: string }> => new Promise((done) => { const q = request({ host: '127.0.0.1', port, path: '/', headers: { host: `${host}:${port}` } }, (res) => { let b = ''; res.on('data', (c: Buffer) => { b += c.toString(); }); res.on('end', () => done({ status: res.statusCode ?? 0, body: b })); }); q.on('error', () => done({ status: 0, body: '' })); q.end(); });
+  const until = async (what: () => Promise<boolean>, seconds: number): Promise<boolean> => { for (let i = 0; i < seconds * 4; i++) { if (await what()) return true; await new Promise((r) => setTimeout(r, 250)); } return false; };
+  const state = (): string => ctx().store.get('trials', trial.id)!.state;
+  try {
+    await wakeTrial(team.id, trial.uuid);
+    assert.ok(await until(async () => state() === 'running', 60), `it started (${state()}: ${ctx().store.get('trials', trial.id)!.note})`);
+    assert.ok(!(await ask('kept-up.localhost')).body.includes('kept up'), 'its address is not served before it is put online');
+    const online = await putOnline(team.id, trial.uuid);
+    assert.deepEqual([online.online, online.address], [true, 'kept-up.localhost']);
+    assert.equal((await ask('kept-up.localhost')).body, '<title>kept up</title>start 1');
+    assert.ok(!(await ask('localhost')).body.includes('kept up'), "Coolimac's own name still gives Coolimac");
+    await assert.rejects(() => putOnline(team.id, trial.uuid, 'not an address'), /Give an address/);
+    // Its program is killed from outside.
+    const own = Number(/:(\d+)\//.exec(ctx().store.get('trials', trial.id)!.urls[0]!)![1]);
+    for (const pid of execFileSync('/usr/sbin/lsof', ['-nP', '-t', `-iTCP:${own}`, '-sTCP:LISTEN'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean)) process.kill(Number(pid), 'SIGKILL');
+    assert.ok(await until(async () => (await ask('kept-up.localhost')).body === '<title>kept up</title>start 2', 60), `it was started again by itself (${state()}: ${ctx().store.get('trials', trial.id)!.note})`);
+    takeOffline(team.id, trial.uuid);
+    assert.ok(!(await ask('kept-up.localhost')).body.includes('kept up'), 'taking it offline closes the address');
+  } finally { app.close(); }
+});
+
+test('online on this Mac: what is online is started again when Coolimac starts; what was only being tried is left asleep', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { settleTrialsAtStart } = await import('../src/tryrepo.ts');
+  const team = ctx().store.all('teams')[0]!;
+  const make = (name: string, online: boolean) => {
+    const t = ctx().store.insert('trials', { team_id: team.id, repo: `someone/${name}`, branch: 'main', directory: '/', licence: null, description: null, application_id: null, pack: null, why: null, state: 'running', note: null, urls: ['http://127.0.0.1:9/'], stack: 'node', kind: 'server', tools: ['node'], hint: null, online, address: online ? `${name}.localhost` : null });
+    const src = join(ctx().dataDir, 'native', t.uuid, 'src');
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, 'package.json'), JSON.stringify({ name, scripts: { start: 'node server.js' } }));
+    writeFileSync(join(src, 'server.js'), "require('http').createServer((q, r) => r.end('up')).listen(process.env.PORT, '127.0.0.1');\n");
+    return t;
+  };
+  const kept = make('stays-online', true); const tried = make('only-tried', false);
+  settleTrialsAtStart(); // what the app does as it starts, with the records its last run left
+  let state = '';
+  for (let i = 0; i < 240 && state !== 'running'; i++) { await new Promise((r) => setTimeout(r, 250)); state = ctx().store.get('trials', kept.id)!.state; }
+  assert.equal(state, 'running', ctx().store.get('trials', kept.id)!.note ?? '');
+  assert.equal((await fetch(ctx().store.get('trials', kept.id)!.urls[0]!)).status, 200);
+  assert.equal(ctx().store.get('trials', tried.id)!.state, 'asleep');
+});

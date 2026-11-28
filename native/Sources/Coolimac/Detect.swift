@@ -353,6 +353,11 @@ enum Detect {
     }
 
     private static func detectBy(_ dir: URL, installed: (String) -> Bool, tab: Bool) -> Detection {
+        // A PHP or Ruby on Rails app carries a package.json for its page assets, but is not a Node project: it needs
+        // its own language's packages and a database server. Coolimac runs neither, so it says so instead of
+        // failing oddly (bagisto, monica, BookStack, firefly-iii; mastodon, forem, huginn).
+        if isFile(dir, "artisan") || (isFile(dir, "composer.json") && isFile(dir.appendingPathComponent("public"), "index.php")) { return .cannot("It is a PHP app (Laravel or the like). It needs PHP, its PHP packages and a database server; Coolimac sets up none of those, so it cannot run it.") }
+        if isFile(dir, "Gemfile") && (isFile(dir, "config.ru") || isFile(dir.appendingPathComponent("bin"), "rails") || isFile(dir.appendingPathComponent("config"), "application.rb")) { return .cannot("It is a Ruby on Rails app. It needs its Ruby packages and a database server; Coolimac sets up neither, so it cannot run it.") }
         func need(_ d: Detection?) -> Detection? {
             guard case .plan(let plan)? = d else { return d }
             guard let missing = plan.tools.first(where: { !installed($0) }) else { return d }

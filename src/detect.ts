@@ -304,6 +304,11 @@ export function detect(dir: string, installed: (tool: string) => boolean, tab = 
 }
 
 function detectBy(dir: string, installed: (tool: string) => boolean, tab: boolean): RunPlan | NoPlan {
+  // A PHP or Ruby on Rails app carries a package.json for its page assets, but is not a Node project: it needs its
+  // own language's packages and a database server. Coolimac runs neither, so it says so instead of failing oddly
+  // (bagisto, monica, BookStack, firefly-iii; mastodon, forem, huginn).
+  if (isFile(dir, 'artisan') || (isFile(dir, 'composer.json') && isFile(join(dir, 'public'), 'index.php'))) return { cannot: 'It is a PHP app (Laravel or the like). It needs PHP, its PHP packages and a database server; Coolimac sets up none of those, so it cannot run it.' };
+  if (isFile(dir, 'Gemfile') && (isFile(dir, 'config.ru') || isFile(join(dir, 'bin'), 'rails') || isFile(join(dir, 'config'), 'application.rb'))) return { cannot: 'It is a Ruby on Rails app. It needs its Ruby packages and a database server; Coolimac sets up neither, so it cannot run it.' };
   const need = (plan: RunPlan | NoPlan | null): RunPlan | NoPlan | null => {
     if (!plan || 'cannot' in plan) return plan;
     const missing = plan.tools.find((t) => !installed(t));
