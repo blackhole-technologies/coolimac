@@ -62,6 +62,24 @@ Three more, Mac app only, later still on 28 November (window text read; nothing 
 | danielmiessler/Fabric | built; shown as ready to type to |
 | fatedier/frp | **failed to build**: Go reported that the web files it embeds (`dist`) are missing. Its own build first makes those with a separate front-end step that Coolimac does not know to run. Not fixed |
 
+Twelve more, Mac app only, 28 November (states read from its window; each removed afterwards). With these, twenty-four repositories from the owner's list have been tried.
+
+| Repository | What happened |
+|---|---|
+| iamlukethedev/Claw3D, arturitu/the-delegation, Charonyuu/whatsmyagentdoing | ran (the window read Running; their pages were not looked at) |
+| dgtlmoon/changedetection.io | installed as a Python package; shown as ready to type to |
+| excalidraw/excalidraw | failed at first (its scripts call yarn, which this Mac lacks), then sat on "Working" though it was up (it listens on the IPv6 loopback address only). After both fixes it runs; picture looked at: `real-native-excalidraw.png` |
+| emilk/eframe_template | turned away: a desktop app that opens its own window |
+| nirholas/three.ws | cannot be installed: one of its packages says it is for Linux only. The window now says so in plain words |
+| dani-garcia/vaultwarden | asks for Rust 1.100.0, which this Mac does not have. The window now says so and names the command to install it |
+| Doodle3D/Doodle3D-Transform | **fails**: an old native module (leveldown 5) does not build on this Mac's Node 26. Not something the app can fix |
+| QuantumNous/new-api | **fails**: the web part it embeds is now built first with its own package tool (bun), but bun was refused package downloads with "403". Whether the app's proxy or the registry refused them was not found out |
+| fatedier/frp | **fails**: the web part it embeds is now built first, but that build's own command failed; why was not captured |
+| CopilotKit/OpenBot | **fails**: bun reported one package failed to install; not looked into |
+| leonvanzyl/smolcoder | still installing after five minutes; not waited out |
+
+Totals for the twenty-four: sixteen run or are ready to type to, three are turned away or stopped with a plain reason, four fail without the app being able to say why in plain words, one was not waited out.
+
 Faults these found, none of which the session's own example projects had shown:
 
 1. Both apps forced production mode, so npm left out build tools (Vite itself).
@@ -81,6 +99,11 @@ Faults these found, none of which the session's own example projects had shown:
 14. A program that finds its port taken, says so, and carries on without opening a page left the trial on "Working" (glance, with another copy running). Both apps now read that message while waiting and say the port is taken. Seen in the web app with the Mac app's copy running.
 15. No Short was ever found: YouTube's results page now lists Shorts in a form (`shortsLockupViewModel`) that the rule ported from GitTube does not read. Seen by fetching a results page and counting (26 on one page). Both apps now read it; GitTube's own code was not changed.
 16. The web page's Videos box was taller than the window and did not scroll, so lower rows could not be pressed. Dialog boxes now scroll.
+17. A repository whose scripts call yarn or pnpm by name failed on a Mac that has neither (excalidraw). The tool is now fetched into the trial's own folder.
+18. A page that answers only on the IPv6 loopback address was never noticed, and the trial sat on "Working" (excalidraw, and any Vite server started without a host). Both addresses are now tried.
+19. An old project whose packages no longer agree on versions failed to install; npm is now tried a second time the way it worked before it was strict.
+20. A Go program that embeds web files which have to be built first failed to build (frp, new-api). That build is now run first. Neither of the two repositories runs yet, for other reasons.
+21. The Mac app compared two folders as written, not by their real paths, so it missed that build for folders under /var. Found by the test that holds the two apps to the same decisions.
 
 Buttons pressed on real repositories, 28 November: "Run on the Mac instead" in both apps (N3rson/Solar-System-3D: the tab run was replaced by a sealed run that reads Running); Remove in both apps, with the trial folder count going to 0 (stefanprodan/podinfo in both; N3rson/Solar-System-3D in the web app).
 
