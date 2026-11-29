@@ -67,3 +67,10 @@ test('Names a person allowed are let through, junk names from a reading are drop
   assert.ok(allows(s, 'cdn.example.net'));
   assert.match(setupLine(s), /^Built for its setup: it may fetch packages from registry\.npmjs\.org.*its code contacts api\.example\.org; you allowed cdn\.example\.net\. Any other name is held back and you are asked\.$/);
 });
+
+test('a framework that fetches while it is built has that in its setup: Next.js and its fonts', () => {
+  const s = readSetup(project({ 'package.json': JSON.stringify({ dependencies: { next: '15.0.0', react: '19' } }) }), plan('node', ['node']), []);
+  assert.ok(allows(s, 'fonts.googleapis.com') && allows(s, 'fonts.gstatic.com'));
+  const plain = readSetup(project({ 'package.json': JSON.stringify({ dependencies: { react: '19' } }) }), plan('node', ['node']), []);
+  assert.ok(!allows(plain, 'fonts.googleapis.com'), 'not without Next.js');
+});

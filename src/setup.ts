@@ -40,6 +40,17 @@ export const FETCH: Record<string, string[]> = {
   // Code fetched straight from a git host: packages named by repository, Go modules, Trunk and Python's own builds.
   git: ['github.com', 'api.github.com', 'codeload.github.com', '*.githubusercontent.com', 'gitlab.com'],
 };
+/**
+ * What a package it uses fetches while it is built, beyond packages: a framework's own downloads. Each is read from
+ * that package's own code, not remembered. next: next/font/google downloads fonts at build time (Next.js's font
+ * page, 29 November 2026: "downloaded at build time"); its downloader (next/dist/compiled/@next/font/dist/google/
+ * fetch-css-from-google-fonts.js) names fonts.googleapis.com and fonts.gstatic.com. Found when Hermes3D and
+ * principle-app were refused fonts.googleapis.com.
+ */
+export const BUILDS_FETCH: Record<string, string[]> = {
+  next: ['fonts.googleapis.com', 'fonts.gstatic.com'],
+};
+
 /** Which tools mean which kind of fetching. */
 const TOOL_KIND: Record<string, string> = { node: 'node', npm: 'node', npx: 'node', pnpm: 'node', yarn: 'node', bun: 'node', deno: 'node', python3: 'python', uv: 'python', go: 'go', cargo: 'rust' };
 
@@ -90,7 +101,9 @@ export function readSetup(project: string, plan: RunPlan, reaches: string[], gra
   // A plan that fetches an older Node fetches it from nodejs.org.
   if (/nodejs\.org/.test(`${plan.install ?? ''} ${plan.start ?? ''}`)) kinds.add('node');
   if (plan.stack !== 'page' && plan.install && fromGit(project, plan.stack, plan, seen)) kinds.add('git');
-  const installFrom = plan.install ? [...new Set([...kinds].flatMap((k) => FETCH[k] ?? []))] : [];
+  const uses = ((): string[] => { try { const p = JSON.parse(seen['package.json'] ?? '{}') as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }; return Object.keys({ ...p.dependencies, ...p.devDependencies }); } catch { return []; } })();
+  const builds = uses.flatMap((u) => BUILDS_FETCH[u] ?? []);
+  const installFrom = plan.install ? [...new Set([...[...kinds].flatMap((k) => FETCH[k] ?? []), ...builds])] : [];
   const clean = (list: string[]): string[] => [...new Set(list.map((h) => h.toLowerCase().trim().replace(/\.$/, '')).filter((h) => /^(\*\.)?[a-z0-9.-]+\.[a-z]{2,}$/.test(h)))].sort();
   return { stack: plan.stack, tools: plan.tools, versions, installFrom, reaches: clean(reaches), granted: clean(granted), readFrom: Object.keys(seen) };
 }

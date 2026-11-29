@@ -269,7 +269,7 @@ struct Engine {
             "HOME": inside("home"), "TMPDIR": shortTmp(trial).path, "XDG_CACHE_HOME": inside("cache"), "XDG_CONFIG_HOME": inside("home/.config"), "XDG_DATA_HOME": inside("home/.local/share"),
             "PORT": String(port), "HOST": "127.0.0.1", "CI": "true", "TERM": "xterm-256color", "LANG": "en_US.UTF-8",
             "npm_config_cache": inside("cache/npm"), "npm_config_update_notifier": "false", "COREPACK_HOME": inside("cache/corepack"),
-            "BUN_INSTALL_CACHE_DIR": inside("cache/bun"), "DENO_DIR": inside("cache/deno"), "NEXT_TELEMETRY_DISABLED": "1", "ASTRO_TELEMETRY_DISABLED": "1",
+            "BUN_INSTALL_CACHE_DIR": inside("cache/bun"), "DENO_DIR": inside("cache/deno"), "NEXT_TELEMETRY_DISABLED": "1", "ASTRO_TELEMETRY_DISABLED": "1", "HOMEBREW_NO_ANALYTICS": "1",
             "PIP_CACHE_DIR": inside("cache/pip"), "PIP_DISABLE_PIP_VERSION_CHECK": "1", "UV_CACHE_DIR": inside("cache/uv"), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
             "GOPATH": inside("cache/go"), "GOCACHE": inside("cache/go-build"), "GOMODCACHE": inside("cache/go/pkg/mod"), "GOFLAGS": "-mod=mod", "GOTOOLCHAIN": "local",
             "CARGO_HOME": inside("cache/cargo"), "CARGO_TERM_COLOR": "never",

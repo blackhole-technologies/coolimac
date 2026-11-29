@@ -378,7 +378,13 @@ final class TrialStore: ObservableObject {
             if now.runOnce { return }
             let ended = now.note
             update(id) { $0.repairing = true; $0.note = "\(ended) Working out another way to run it." }
-            let answer = await Guard.repair(repo: now.repo, plan: plan, log: String(now.output.suffix(16_000)), ended: ended, tried: tried, project: dir)
+            // Only what this attempt's last step printed names the cause, as in the web app: what an install printed
+            // before a program started (warnings, a time-out it recovered from) is another matter. Before this, the whole
+            // output was given; a likely reason, not shown, why Doodle3D-Transform's missing babel-core was not added.
+            let printed = String(now.output.suffix(48_000))
+            let mark = [printed.range(of: "[starting]", options: .backwards), printed.range(of: "[installing]", options: .backwards)].compactMap { $0 }.max { $0.lowerBound < $1.lowerBound }
+            let lastStep = String((mark.map { String(printed[$0.lowerBound...]) } ?? printed).suffix(16_000))
+            let answer = await Guard.repair(repo: now.repo, plan: plan, log: lastStep, ended: ended, tried: tried, project: dir)
             guard exists(id) else { return }
             if answer?.id == "needs-key", ended.range(of: "OPENAI|ANTHROPIC|CLAUDE|LLM|AI_API", options: [.regularExpression, .caseInsensitive]) != nil || (answer?.cause.range(of: "OPENAI|ANTHROPIC|CLAUDE|LLM|AI_API", options: [.regularExpression, .caseInsensitive]) != nil && answer?.id == "needs-key"), !now.usesClaude { update(id) { $0.wantsClaude = true } }
             update(id) { $0.repairing = false; $0.note = ended; $0.attempts.append("\(n). \(how): \(ended.prefix(220))\(answer.map { " \($0.cause)" } ?? "")") }
