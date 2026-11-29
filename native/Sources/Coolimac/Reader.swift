@@ -135,6 +135,14 @@ enum Guard {
         return (fetch, p["finish"] as? String)
     }
 
+    /// A repository's setup, read from its files, its plan and the reading of its code (src/setup.ts): the names its
+    /// space lets through, and one plain sentence for its card. Nil when it could not be asked.
+    static func setup(_ plan: RunPlan, project: URL, hosts: [String], granted: [String]) async -> (names: [String], line: String)? {
+        guard let a = await ask(["do": "setup", "plan": plan.json, "project": project.realPath.path, "hosts": hosts, "granted": granted]),
+              let names = a["names"] as? [String], let line = a["line"] as? String else { return nil }
+        return (names, line)
+    }
+
     /// Where a trial has connected while running (its door's record, Egress.asked), set against what the reading of
     /// its code expected: one plain sentence when it asked for a name nobody expected, nil when it did not.
     static func seen(_ asked: [[String: Any]], read: [String]) async -> String? {

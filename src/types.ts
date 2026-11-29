@@ -388,6 +388,10 @@ export interface Trial extends Row {
   claude?: boolean;
   /** It failed for want of an OpenAI or Anthropic key, so it could use the person's Claude instead. */
   wants_claude?: boolean;
+  /** Its setup (src/setup.ts): what it was read to need, and what its isolated space was built from. */
+  setup?: unknown;
+  /** Names it was refused because its setup did not name them; the person can allow them and run it again. */
+  wants_names?: string[];
   /** What the reading of its code found before it ran (reader/index.ts: Card), and where it has connected since. */
   reading?: unknown;
   /** The ways of running it that were tried when it did not start (repair.ts: Attempt[]). */

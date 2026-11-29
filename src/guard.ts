@@ -21,12 +21,13 @@ import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } fro
 import { join } from 'node:path';
 import { ctx } from './context.ts';
 import { NPM_INSTALL, olderNodePart, type RunPlan } from './detect.ts';
-import { closeEgress, egressPhase } from './egress.ts';
+import { closeEgress, egressPhase, egressSeen, expect } from './egress.ts';
+import { allows, readSetup, setupLine, type Setup } from './setup.ts';
 import { allowClaude, installed, startProgram, stopRun, type NativeRun } from './native.ts';
 import { asker, type Ask } from './reader/ai.ts';
 import { aiReads, readCode, type Card } from './reader/index.ts';
 import { memoryFor } from './reader/memory.ts';
-import { seen, seenLine, watch, type Seen } from './reader/watch.ts';
+import { seen, seenLine, type Seen } from './reader/watch.ts';
 import { MAX_ATTEMPTS, nameCause, propose, type Attempt, type Way } from './repair.ts';
 import type { Trial } from './types.ts';
 
@@ -66,8 +67,22 @@ export function gitPackages(project: string): boolean {
 /** What a trial carries from here, beside its usual fields. */
 export interface Guarded { reading?: Card & { seen?: Seen }; attempts?: Attempt[]; read_ok?: boolean }
 
-/** Whether names the reading did not expect are held back while a program runs. Off unless a person asks for it. */
-export const holdsUnexpected = (teamId: number): boolean => memoryFor(ctx().dataDir).setting(`hold:${teamId}`) === '1';
+/**
+ * Whether names its setup does not name are held back. On unless a person turns it off (since 29 November 2026: the
+ * isolated space is built for the setup; before, names were only watched unless a person asked for them held).
+ */
+export const holdsUnexpected = (teamId: number): boolean => memoryFor(ctx().dataDir).setting(`hold:${teamId}`) !== '0';
+/** The names a person has allowed for a repository after it was refused them. */
+export function grantedFor(repo: string): string[] {
+  try { const v = JSON.parse(memoryFor(ctx().dataDir).setting(`granted:${repo.toLowerCase()}`) ?? '[]') as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; } catch { return []; }
+}
+/** Allows names for a repository from now on: each must be a host name, at most twenty in all. */
+export function grant(repo: string, names: string[]): string[] {
+  const ok = names.map((n) => n.toLowerCase().trim()).filter((n) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(n) && n.length <= 253);
+  const all = [...new Set([...grantedFor(repo), ...ok])].slice(0, 20);
+  memoryFor(ctx().dataDir).setSetting(`granted:${repo.toLowerCase()}`, JSON.stringify(all));
+  return all;
+}
 export function setHoldsUnexpected(teamId: number, on: boolean): void { memoryFor(ctx().dataDir).setSetting(`hold:${teamId}`, on ? '1' : '0'); }
 
 const PNPM_ALL = '--config.dangerously-allow-all-builds=true';
@@ -208,8 +223,22 @@ export async function guarded(job: Job, h: Hooks): Promise<void> {
   if (first !== 'go') return;
   if (plan.kind === 'page' && !plan.install) { await h.serve(trial, project, plan); return settle(); }
 
+  /**
+   * Its isolated space, built for its setup: the door on the proxy passes only the names the setup names (setup.ts).
+   * Built again whenever the reading or the way of running it changes, so it always follows both.
+   */
+  const build = (p: RunPlan): void => {
+    const s: Setup = readSetup(project, p, card?.hosts ?? [], grantedFor(trial.repo));
+    const hold = holdsUnexpected(trial.team_id);
+    expect(key, (host) => allows(s, host), hold);
+    set({ setup: { ...s, held: hold, line: setupLine(s) } });
+  };
+  let since = Date.now();
+
   const once = async (p: RunPlan, install: boolean): Promise<Ended> => {
     const serves = p.kind === 'server' || p.kind === 'tab';
+    since = Date.now();
+    build(p);
     egressPhase(key, 'install');
     if (install && p.install) {
       // 2. Packages fetched with their install scripts held back, and read.
@@ -219,7 +248,7 @@ export async function guarded(job: Job, h: Hooks): Promise<void> {
         set({ note: 'Fetching its packages. Their install scripts are held back until they have been read.' });
         const fetched = await step(p, pre.fetch);
         if (fetched === 'gone') return 'gone';
-        if (fetched === 'ok') { held = true; const r = await read('installed'); if (r !== 'go') return r; }
+        if (fetched === 'ok') { held = true; const r = await read('installed'); if (r !== 'go') return r; build(p); }
       }
       set({ note: 'Installing, sealed by macOS.' });
       const did = await step(p, held && pre?.finish ? `${pre.finish} && ${p.install}` : p.install);
@@ -234,8 +263,8 @@ export async function guarded(job: Job, h: Hooks): Promise<void> {
       set({ state: 'ready', note: p.hint ? `Installed. Open its terminal and try: ${p.hint}` : 'Installed. Open its terminal to use it.' });
       return { ok: true };
     }
-    // 5. Started, with its door told which names to expect.
-    watch(key, card?.hosts ?? [], holdsUnexpected(trial.team_id));
+    // 5. Started, with its space built again from the setup as read now (the installed packages have been read too).
+    build(p);
     set({ note: p.kind === 'tab' ? 'Preparing it for the browser tab. Nothing is installed into it.' : 'Starting, sealed by macOS.' });
     egressPhase(key, 'run');
     const run = await startProgram(dir, { ...p, install: null }, 'run', project);
@@ -295,6 +324,15 @@ export async function guarded(job: Job, h: Hooks): Promise<void> {
       }
       settle();
       if (p.kind === 'server' || p.kind === 'tab') later(key, card, (s) => { const t = h.get(id); if (t && card) set({ reading: { ...card, seen: s } }); });
+      return;
+    }
+    // A name it was refused because its setup did not name it: the person is asked, not the AI. A changed way of
+    // running it would be refused the same name.
+    const refused = [...new Set(egressSeen(key).filter((e) => e.t >= since && !e.ok && (e.reason ?? '').startsWith('held')).map((e) => e.host))];
+    if (refused.length) {
+      attempts.push({ n, install: way.install, start: way.start, ended: ended.ended.slice(0, 400), cause: `It was refused ${refused.slice(0, 6).join(', ')}, which its setup does not name.`, change: null });
+      if (runOnce) set({ run_once: true });
+      set({ state: 'failed', urls: [], attempts, wants_names: refused.slice(0, 20), note: `It did not run: it tried to reach ${refused.slice(0, 6).join(', ')}${refused.length > 6 ? ` and ${refused.length - 6} more` : ''}, which its setup does not name, and was refused. If you allow ${refused.length === 1 ? 'it' : 'them'}, it is run again with ${refused.length === 1 ? 'that name' : 'those names'} let through.` });
       return;
     }
     const cause = nameCause(ended.log, ended.timedOut);

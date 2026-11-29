@@ -42,6 +42,10 @@ struct Trial: Identifiable {
     var seenNote = ""
     /// It failed for want of an OpenAI or Anthropic key: it could use the person's Claude instead.
     var wantsClaude = false
+    /// Its space, as built for its setup (src/setup.ts), in one plain sentence.
+    var setupLine = ""
+    /// Names it was refused because its setup did not name them; the person can allow them and run it again.
+    var wantsNames: [String] = []
     /// The person has let it use their Claude (Bridge, Reader.swift).
     var usesClaude = false
 
@@ -325,6 +329,7 @@ final class TrialStore: ObservableObject {
         for n in 1...3 {
             var attempt = plan
             if !install { attempt.install = nil }
+            let since = Date().timeIntervalSince1970
             try await installReadStart(id, dir, attempt, description: description)
             guard let now = trials.first(where: { $0.id == id }) else { return }
             let how = "Started with \(plan.start ?? "(nothing)")"
@@ -356,6 +361,19 @@ final class TrialStore: ObservableObject {
                 if n > 1 { update(id) { $0.attempts.append("\(n). \(how): it worked."); $0.plan = plan; $0.why = "\(first.why) It did not run the first way; attempt \(n) worked." } }
                 return
             }
+            // A name it was refused because its setup did not name it: the person is asked, not the AI. A changed way of
+            // running it would be refused the same name.
+            let refused = Egress.asked(folder(id).realPath.path).filter { ($0["reason"] as? String) == Egress.held && ($0["t"] as? Double ?? 0) >= since }.compactMap { $0["host"] as? String }
+            let names = refused.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            if !names.isEmpty {
+                let shown = names.prefix(6).joined(separator: ", ")
+                update(id) {
+                    $0.wantsNames = Array(names.prefix(20))
+                    $0.attempts.append("\(n). \(how): \(now.note.prefix(220)) It was refused \(shown), which its setup does not name.")
+                    $0.note = "It did not run: it tried to reach \(shown)\(names.count > 6 ? " and \(names.count - 6) more" : ""), which its setup does not name, and was refused. If you allow \(names.count == 1 ? "it" : "them"), it is run again with \(names.count == 1 ? "that name" : "those names") let through."
+                }
+                return
+            }
             // A try that was to run once has its record written and its files deleted on any outcome: nothing is left to repair.
             if now.runOnce { return }
             let ended = now.note
@@ -378,9 +396,22 @@ final class TrialStore: ObservableObject {
         }
     }
 
+    /// Builds a trial's space for its setup: its door lets through only the names its setup names (Egress.build).
+    /// Built again whenever the reading changes, so it follows what has been read.
+    private func buildSpace(_ id: String, _ dir: URL, _ plan: RunPlan) async {
+        guard let t = trials.first(where: { $0.id == id }) else { return }
+        guard let s = await Guard.setup(plan, project: dir, hosts: t.reading?.hosts ?? [], granted: Granted.of(t.repo)) else {
+            update(id) { $0.setupLine = "Its setup could not be read, so its space is the usual one: names it reaches are only watched." }
+            return
+        }
+        Egress.build(folder(id).realPath.path, names: s.names)
+        update(id) { $0.setupLine = s.line }
+    }
+
     /// Installs where there is something to install, reads what was installed, and only then starts it.
     private func installReadStart(_ id: String, _ dir: URL, _ given: RunPlan, description: String?) async throws {
         var plan = given
+        await buildSpace(id, dir, plan)
         // A server and a project run in the browser tab are both something that answers on a port; the second
         // is the app's own small server handing the repository's files to the page.
         let serves = plan.kind == "server" || plan.kind == "tab"
@@ -407,6 +438,7 @@ final class TrialStore: ObservableObject {
             // If the fetch did not work the ordinary install is still tried, and what it installs is read before it is started.
             if fetched {
                 guard await readBeforeRunning(id, dir, covers: "installed", description: description) else { return }
+                await buildSpace(id, dir, plan)
                 if let finish = pre.finish { plan.install = "\(finish) && \(install)" }
             }
         }
@@ -427,6 +459,7 @@ final class TrialStore: ObservableObject {
             let code = installing.process.terminationStatus
             guard code == 0 else { let last = lastLines(id); update(id) { $0.state = .failed; $0.note = "Installing failed (exit code \(code)). The last thing it printed: \(last)" }; return }
             guard await readBeforeRunning(id, dir, covers: "installed", description: description) else { return }
+            await buildSpace(id, dir, plan)
             var starting = plan
             starting.install = nil
             update(id) { $0.note = "Starting, sealed by macOS." }
@@ -469,6 +502,21 @@ final class TrialStore: ObservableObject {
         if let p = processes[id] { Engine.stop(p); processes[id] = nil }
         guard Bridge.start(folder(id)) != nil else { update(id) { $0.note = "Your Claude could not be lent to it: the bridge did not start (it needs Node on this Mac)." }; return }
         update(id) { $0.usesClaude = true; $0.wantsClaude = false; $0.state = .working; $0.port = nil; $0.note = "Starting it again, using your Claude in place of its own AI key." }
+        let dir = project(trial)
+        Task {
+            do { try await startRepairing(id, dir, plan, description: nil) }
+            catch { update(id) { $0.state = .failed; $0.note = error.localizedDescription } }
+        }
+    }
+
+    /// Allows the names a repository was refused because its setup did not name them, keeps them for that repository,
+    /// and runs it again with them let through. It still runs inside the seal.
+    func allowNames(_ id: String) {
+        guard let trial = trials.first(where: { $0.id == id }), trial.state != .held, trial.state != .working, !trial.wantsNames.isEmpty, let plan = trial.plan else { return }
+        if let p = processes[id] { Engine.stop(p); processes[id] = nil }
+        Granted.add(trial.repo, trial.wantsNames)
+        let names = trial.wantsNames.joined(separator: ", ")
+        update(id) { $0.wantsNames = []; $0.state = .working; $0.port = nil; $0.note = "Starting it again, with \(names) let through, as you said." }
         let dir = project(trial)
         Task {
             do { try await startRepairing(id, dir, plan, description: nil) }
@@ -797,5 +845,21 @@ final class TrialStore: ObservableObject {
         if trials.contains(where: { $0.databaseKind == "postgres" || $0.databaseKind == "mysql" }) { Databases.dropAll() }
         for t in trials { Engine.removeFolder(of: t.id) }
         Egress.stop()
+    }
+}
+
+/// The names a person has allowed for each repository after it was refused them, kept beside the app's other records.
+enum Granted {
+    private static var file: URL { Engine.trialsRoot.deletingLastPathComponent().appendingPathComponent("granted.json") }
+    private static func all() -> [String: [String]] { (try? JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: file))) ?? [:] }
+    static func of(_ repo: String) -> [String] { all()[repo.lowercased()] ?? [] }
+    /// Adds names for a repository: each must be a host name, at most twenty in all.
+    static func add(_ repo: String, _ names: [String]) {
+        var list = all()
+        let ok = names.map { $0.lowercased() }.filter { $0.range(of: "^[a-z0-9.-]+\\.[a-z]{2,}$", options: .regularExpression) != nil && $0.count <= 253 }
+        var mine = list[repo.lowercased()] ?? []
+        for n in ok where !mine.contains(n) { mine.append(n) }
+        list[repo.lowercased()] = Array(mine.prefix(20))
+        if let data = try? JSONEncoder().encode(list) { try? data.write(to: file, options: .atomic) }
     }
 }

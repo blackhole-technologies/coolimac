@@ -189,16 +189,16 @@ test('each trial has a door of its own, and its record says what was asked while
   assert.notEqual(await startEgress('/trials/b'), 0);
 });
 
-test('a name the reading did not expect is reported, and held back when that was asked for', async () => {
+test('a name the setup does not name is reported, and held back while it installs and while it runs', async () => {
   const key = '/trials/watched';
   const port = await startEgress(key);
   watch(key, ['api.example.org'], true);
-  // While installing nothing is held: packages fetch what packages fetch. (This name does not resolve, so it is refused for that.)
+  // While installing too (since 29 November 2026: the space is built for its setup before anything runs).
   assert.equal(await through(port, 'http://collect.evil-example.invalid/k'), 403);
-  assert.match(egressSeen(key)[0]!.reason!, /not a public host name|does not resolve|private/);
+  assert.match(egressSeen(key)[0]!.reason!, /^held: its setup does not name this/);
   egressPhase(key, 'run');
   assert.equal(await through(port, 'http://collect.evil-example.net/k'), 403);
-  assert.match(egressSeen(key)[1]!.reason!, /^held: the reading of its code did not expect this name/);
+  assert.match(egressSeen(key)[1]!.reason!, /^held: its setup does not name this/);
   const s = seen(key, ['api.example.org']);
   assert.deepEqual(s.unexpected, [{ host: 'collect.evil-example.net', times: 1, held: true, reached: false }]);
   // The same judging, given a record from elsewhere (the Mac app keeps its own): reached, tried and held are told apart.

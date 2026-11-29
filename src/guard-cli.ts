@@ -1,6 +1,8 @@
 // Two decisions of the web app's flow as a program of its own, so the Mac app makes them with the very same code:
 //   {"do":"plan","plan":{…}}      → {"plan":{…}}       npm's install swapped for pnpm's where pnpm is on this Mac (guard.ts: withPnpm)
 //   {"do":"prefetch","plan":{…},"project":"…"} → {"prefetch":{"fetch":"…","finish":"…"|null} | null}   (guard.ts: prefetch)
+//   {"do":"setup","plan":{…},"project":"…","hosts":[…],"granted":[…]} → {"setup":{…},"names":[…],"line":"…"}
+//                                                       its setup read, and the names its space lets through (setup.ts)
 //   {"do":"repair", …}            → {"cause":…, "curable":…, "change":{…} | "refused":"…" | "giveUp":"…"}
 //                                                       the cause of a failed run named, and where another way could cure it,
 //                                                       one changed way asked of the AI and checked (repair.ts)
@@ -12,13 +14,15 @@ import { asker, claudePath } from './reader/ai.ts';
 import { nameCause, propose, type Way } from './repair.ts';
 import { judge, seenLine, type Asked } from './reader/watch.ts';
 import { olderNodePart, type RunPlan } from './detect.ts';
+import { namesOf, readSetup, setupLine } from './setup.ts';
 
 const TOOLS = ['node', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'deno', 'python3', 'uv', 'go', 'cargo', 'make'];
 interface RepairRequest { do: 'repair'; data: string; repo: string; plan: RunPlan; log: string; ended: string; tried: Array<Way & { ended: string }>; project: string; ai: boolean }
-type Request = { do: 'seen'; asked: Asked[]; read: string[] } | { do: 'plan'; plan: RunPlan } | { do: 'prefetch'; plan: RunPlan; project: string } | RepairRequest;
+type Request = { do: 'setup'; plan: RunPlan; project: string; hosts: string[]; granted: string[] } | { do: 'seen'; asked: Asked[]; read: string[] } | { do: 'plan'; plan: RunPlan } | { do: 'prefetch'; plan: RunPlan; project: string } | RepairRequest;
 
 async function answer(req: Request): Promise<unknown> {
   if (req.do === 'plan') return { plan: withPnpm(req.plan) };
+  if (req.do === 'setup') { const s = readSetup(req.project, req.plan, req.hosts ?? [], req.granted ?? []); return { setup: s, names: namesOf(s), line: setupLine(s) }; }
   // How to fetch its packages with their install scripts held back, and what then runs those scripts; null where that is not known to work.
   // Where a program has connected (the Mac app's own record), judged against what its reading expected.
   if (req.do === 'seen') { const s = judge(req.asked ?? [], req.read ?? []); return { ...s, line: seenLine(s) }; }

@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { boot } from '../src/bootstrap.ts';
 import { registerRootUser, rootTeam } from '../src/teams.ts';
 import { nativeDir } from '../src/native.ts';
-import { goOn, putOnline, removeTrial, useClaude, runOnce, setDatabase, startTrial, stopAllTrials, trialShell, trialsOf, wakeTrial } from '../src/tryrepo.ts';
+import { allowNames, goOn, putOnline, removeTrial, useClaude, runOnce, setDatabase, startTrial, stopAllTrials, trialShell, trialsOf, wakeTrial } from '../src/tryrepo.ts';
 import { prefetch, safeTail, seenNow, setHoldsUnexpected, withPnpm, type Guarded } from '../src/guard.ts';
 import { readerSettings, setReaderSettings } from '../src/reader/settings.ts';
 import { NPM_INSTALL } from '../src/detect.ts';
@@ -88,6 +88,11 @@ http.createServer((q, s) => s.end('it runs')).listen(process.env.PORT, '127.0.0.
 fetch(process.env.OPENAI_BASE_URL + '/chat/completions', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.OPENAI_API_KEY, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'gpt-4o', messages: [{ role: 'user', content: 'Say hello.' }] }) })
   .then((r) => r.json()).then((j) => { const said = j.choices[0].message.content; require('http').createServer((q, s) => s.end(said)).listen(process.env.PORT, '127.0.0.1'); })
   .catch((e) => { console.error('could not ask: ' + e.message); process.exit(1); });
+` });
+  // A program that needs a name its code does not show (it builds the name at run time), and fails without it.
+  makeRepo('outsider', { 'package.json': pkg('outsider', { start: 'node server.js' }), 'server.js': `const name = ['example', 'com'].join('.');
+fetch('https://' + name + '/').then((r) => require('http').createServer((q, s) => s.end('reached it: ' + r.status)).listen(process.env.PORT, '127.0.0.1'))
+  .catch((e) => { console.error('could not reach it: ' + e.message); process.exit(1); });
 ` });
   makeRepo('page', { 'index.html': '<!doctype html><title>page</title><h1>a plain page</h1>' });
 
@@ -263,7 +268,25 @@ test('a running program that reaches for a name the reading did not expect is ca
   assert.equal(seenNow(nativeDir(t.uuid), card), 'It tried to reach collect.evil-example.net, which the reading of its code did not expect. That was held back.');
   assert.match(safeTail(join(nativeDir(t.uuid), 'output.log'), 4000), /\[starting\]/);
   await removeTrial(team(), t.uuid);
-  setHoldsUnexpected(team(), false);
+  // Holding is on unless a person turns it off (since 29 November 2026): it is left as it is by default.
+  setHoldsUnexpected(team(), true);
+});
+
+test('its space is built for its setup: a name its setup does not name is refused, the person is asked, and allowed it runs', async () => {
+  const t = await settled((await startTrial(team(), 'me/outsider')).uuid);
+  assert.equal(t.state, 'failed', t.note ?? '');
+  assert.deepEqual(t.wants_names, ['example.com'], 'its row offers to allow the name it was refused');
+  assert.match(t.note!, /tried to reach example\.com, which its setup does not name/);
+  const setup = t.setup as { installFrom: string[]; reaches: string[]; held: boolean; line: string };
+  assert.equal(setup.held, true);
+  assert.ok(setup.installFrom.includes('registry.npmjs.org') && !setup.installFrom.includes('github.com'), setup.line);
+  assert.equal(prompts().filter((p) => p.kind === 'repair' && p.prompt.includes('me/outsider')).length, 0, 'the AI is not asked: a changed command would be refused the same name');
+  await allowNames(team(), t.uuid);
+  const on = await settled(t.uuid);
+  assert.equal(on.state, 'running', on.note ?? '');
+  assert.match(await (await realFetch(on.urls[0]!)).text(), /^reached it: \d{3}$/);
+  assert.match((on.setup as { line: string }).line, /you allowed example\.com/);
+  await removeTrial(team(), t.uuid);
 });
 
 test('a repository that needs an OpenAI key can be let use the person\'s Claude, and then runs with it', async () => {

@@ -60,6 +60,8 @@ enum Main {
                         print("\(head): \(t.state.rawValue)"); print("note: \(t.note)")
                         if let card = t.reading { print("reading: \(card.headline)"); card.lines.dropFirst().forEach { print("  \($0)") } }
                         if t.wantsClaude { print("wants claude: yes") }
+                        if !t.wantsNames.isEmpty { print("wants names: \(t.wantsNames.joined(separator: ", "))") }
+                        if !t.setupLine.isEmpty { print("setup: \(t.setupLine)") }
                         print("connection time-outs in its output: \(t.output.components(separatedBy: "ETIMEDOUT").count - 1)")
                         print("last printed: \(t.output.split(separator: "\n").suffix(2).joined(separator: " | ").prefix(300))")
                         print("why: \(t.why)"); print("install: \(t.plan?.install ?? "(none)")"); t.attempts.forEach { print("attempt \($0)") }
@@ -87,6 +89,12 @@ enum Main {
                         store.useClaude(t.id)
                         try? await Task.sleep(nanoseconds: 400_000_000)
                         if let after = await settled() { say(after, "after using claude") }
+                    }
+                    // With --allow-names, names it was refused are allowed for it, and how it then went is said.
+                    if args.contains("--allow-names"), let t = store.trials.first, !t.wantsNames.isEmpty {
+                        store.allowNames(t.id)
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        if let after = await settled() { say(after, "after allowing names") }
                     }
                     store.stopEverything()
                     exit(0)
@@ -426,6 +434,15 @@ struct Detail: View {
                                 if ask.runModal() == .alertFirstButtonReturn { store.useClaude(trial.id) }
                             }.accessibilityLabel("Let it use your Claude").accessibilityIdentifier("use-claude")
                         }
+                        if !trial.wantsNames.isEmpty && trial.state != .working {
+                            Button(trial.wantsNames.count == 1 ? "Allow this name" : "Allow these names") {
+                                let ask = NSAlert()
+                                ask.messageText = trial.wantsNames.count == 1 ? "Allow this name?" : "Allow these names?"
+                                ask.informativeText = "It tried to reach \(trial.wantsNames.joined(separator: ", ")), which its setup does not name, and was refused. If you allow \(trial.wantsNames.count == 1 ? "it" : "them"), it is run again with \(trial.wantsNames.count == 1 ? "it" : "them") let through, and \(trial.wantsNames.count == 1 ? "it stays" : "they stay") allowed for this repository. It still runs inside the seal."
+                                ask.addButton(withTitle: "Allow and run again"); ask.addButton(withTitle: "Cancel")
+                                if ask.runModal() == .alertFirstButtonReturn { store.allowNames(trial.id) }
+                            }.accessibilityLabel("Allow these names").accessibilityIdentifier("allow-names")
+                        }
                         if trial.state == .held {
                             Button("Run it anyway") {
                                 let ask = NSAlert()
@@ -461,6 +478,7 @@ struct Detail: View {
                             .accessibilityLabel(card.headline + (card.stopped && trial.readOK ? "; you said to run it anyway" : ""))
                     }
                 }
+                if !trial.setupLine.isEmpty { Text(trial.setupLine).font(.callout).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 6).accessibilityIdentifier("setup") }
                 if !trial.seenNote.isEmpty { Text(trial.seenNote).font(.callout).foregroundStyle(.orange).padding(.horizontal, 10).padding(.bottom, 6).accessibilityIdentifier("seen") }
                 if !trial.attempts.isEmpty {
                     DisclosureGroup("\(trial.attempts.count) way\(trial.attempts.count == 1 ? "" : "s") of running it tried") {

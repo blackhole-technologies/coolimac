@@ -20,7 +20,7 @@ import { stopEgress } from './egress.ts';
 import { spawnSync } from 'node:child_process';
 import { asksClaude, findVideos, forThisMac, remember } from './catalog.ts';
 import type { Trial } from './types.ts';
-import { guarded, type Hooks } from './guard.ts';
+import { grant, guarded, type Hooks } from './guard.ts';
 import { allowClaude } from './native.ts';
 
 // ---------- the address
@@ -226,6 +226,24 @@ export async function useClaude(teamId: number, uuid: string, on: boolean): Prom
   stop(trial.id);
   allowClaude(nativeDir(trial.uuid), on);
   setTrial(trial.id, { claude: on, wants_claude: false, state: 'building', urls: [], note: on ? 'Starting it again, using your Claude in place of its own AI key.' : 'Starting it again, without your Claude.' });
+  void guarded({ trial: ctx().store.get('trials', trial.id)!, dir: nativeDir(trial.uuid), project: projectOf(trial), plan, approved: true }, HOOKS).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
+  return ctx().store.get('trials', trial.id)!;
+}
+
+/**
+ * Allows the names a repository was refused because its setup did not name them, and runs it again with them let
+ * through. They are kept for that repository from then on (guard.ts: grant). It still runs inside the seal.
+ */
+export async function allowNames(teamId: number, uuid: string): Promise<Trial> {
+  const trial = owned(teamId, uuid);
+  notHeld(trial);
+  const names = trial.wants_names ?? [];
+  if (!names.length) throw new HttpError(409, 'It is not waiting for names to be allowed.');
+  const plan = trial.plan as RunPlan | undefined;
+  if (!plan || !existsSync(join(nativeDir(trial.uuid), 'src'))) throw new HttpError(410, 'Its files are no longer there. Remove it and try it again.');
+  stop(trial.id);
+  grant(trial.repo, names);
+  setTrial(trial.id, { wants_names: [], state: 'building', urls: [], note: `Starting it again, with ${names.join(', ')} let through, as you said.` });
   void guarded({ trial: ctx().store.get('trials', trial.id)!, dir: nativeDir(trial.uuid), project: projectOf(trial), plan, approved: true }, HOOKS).catch((e) => setTrial(trial.id, { state: 'failed', note: e instanceof Error ? e.message : String(e) }));
   return ctx().store.get('trials', trial.id)!;
 }

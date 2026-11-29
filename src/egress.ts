@@ -6,7 +6,7 @@
 // Each trial is given a door of its own (`startEgress(key)`): its own port, and its own record of every name it
 // asked for. That record is what lets the code reader's last layer (reader/watch.ts) compare where a program
 // really connects with where the reading said it would, trial by trial. A door can also be told to hold back
-// names nobody expected (`expect`), for a person who has asked for that.
+// every name its setup does not name (`expect`, src/setup.ts), while it installs and while it runs.
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http';
 import { connect, type Socket } from 'node:net';
 import { publicAddressOf } from './relay.ts';
@@ -24,10 +24,11 @@ interface Door {
   phase: 'install' | 'run';
   /** Asked whether a name is expected. Null: every public name passes (the usual case). */
   expected: ((host: string) => boolean) | null;
-  /** Hold back names that are not expected, once the program is running. */
+  /** Hold back names that are not expected, while it installs and while it runs. */
   hold: boolean;
 }
 const doors = new Map<string, Door>();
+const told = new Map<string, { expected: Door['expected']; hold: boolean }>();
 const SHARED = '';
 
 function record(door: Door, host: string, reason: string | null): void {
@@ -44,13 +45,13 @@ async function target(door: Door, hostPort: string, defaultPort: number): Promis
   const host = (m[1] ?? '').toLowerCase();
   const port = m[2] ? Number(m[2]) : defaultPort;
   if (!ALLOWED_PORTS.has(port)) return { refused: `port ${port} is not a web port`, host };
-  if (door.hold && door.phase === 'run' && door.expected && !door.expected(host)) return { refused: 'held: the reading of its code did not expect this name', host };
+  if (door.hold && door.expected && !door.expected(host)) return { refused: 'held: its setup does not name this', host };
   const r = await publicAddressOf(host);
   return 'refused' in r ? { refused: r.refused, host } : { address: r.address, port, host };
 }
 
 function open(key: string): Promise<Door> {
-  const door = { log: [], phase: 'install', expected: null, hold: false } as unknown as Door;
+  const door = { log: [], phase: 'install', expected: told.get(key)?.expected ?? null, hold: told.get(key)?.hold ?? false } as unknown as Door;
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     // A plain http:// request sent through the proxy.
     void (async () => {
@@ -108,10 +109,12 @@ export function startEgress(key: string = SHARED): Promise<number> {
 /** Says what a trial is doing now, so each name it asks for is recorded against that. */
 export function egressPhase(key: string, phase: 'install' | 'run'): void { const d = doors.get(key); if (d) d.phase = phase; }
 /**
- * Tells a trial's door which names are expected (reader/watch.ts decides). With `hold`, a name that is not
- * expected is refused once the program is running; without it every public name passes and is only recorded.
+ * Tells a trial's door which names are expected (src/setup.ts decides). With `hold`, a name that is not expected
+ * is refused, while it installs and while it runs; without it every public name passes and is only recorded.
  */
 export function expect(key: string, expected: ((host: string) => boolean) | null, hold = false): void {
+  // Told before its door is open (a space is built before anything of it runs): kept, and given to the door when it opens.
+  told.set(key, { expected, hold: hold && expected !== null });
   const d = doors.get(key);
   if (d) { d.expected = expected; d.hold = hold && expected !== null; }
 }
@@ -119,6 +122,7 @@ export function expect(key: string, expected: ((host: string) => boolean) | null
 /** Closes one trial's door. */
 export function closeEgress(key: string): void {
   const d = doors.get(key);
+  if (key !== SHARED) told.delete(key);
   if (!d || key === SHARED) return;
   doors.delete(key);
   d.server.close();
@@ -126,7 +130,7 @@ export function closeEgress(key: string): void {
 /** Closes every door. */
 export function stopEgress(): void {
   for (const d of doors.values()) d.server.close();
-  doors.clear();
+  doors.clear(); told.clear();
 }
 
 /** The settings that point a program's package manager and its own requests at the proxy. */

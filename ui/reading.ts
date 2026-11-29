@@ -17,10 +17,12 @@ const many = (n: number): string => n.toLocaleString('en');
 const WORD: Record<Reading['level'], [string, string]> = { ok: ['ok', 'Read before running: nothing stood in the way'], warn: ['warn', 'Read before running: a warning'], stop: ['err', 'Read before running: stopped'] };
 
 /** The reading and the attempts of one trial, for its row. '' when there is neither. */
-export function readingHtml(t: { reading?: Reading | null; attempts?: Attempt[] | null; read_ok?: boolean }): string {
+export function readingHtml(t: { reading?: Reading | null; attempts?: Attempt[] | null; read_ok?: boolean; setup?: { line?: string; held?: boolean } | null }): string {
   const r = t.reading; const tries = t.attempts ?? [];
   if (!r && !tries.length) return '';
   let out = '';
+  // Its isolated space, as built for its setup (src/setup.ts).
+  if (t.setup?.line) out += `<div class="dim" style="margin-top:4px;max-width:420px;white-space:normal">${esc(t.setup.held === false ? t.setup.line.replace(' Any other name is held back and you are asked.', ' Other names are only watched: holding them back is turned off.') : t.setup.line)}</div>`;
   if (r) {
     const [cls, said] = WORD[r.level] ?? WORD.warn;
     const word = r.level === 'stop' && t.read_ok ? `${said}; you said to run it anyway` : said;
@@ -57,10 +59,14 @@ export function readingHtml(t: { reading?: Reading | null; attempts?: Attempt[] 
 export const claudeButton = (t: { uuid: string; wants_claude?: boolean; claude?: boolean; state: string }): string =>
   t.wants_claude && !t.claude && t.state !== 'building' ? `<button class="btn small primary" data-claude="${esc(t.uuid)}">Let it use your Claude</button>` : t.claude ? '<span class="badge ok"><i></i>Uses your Claude</span>' : '';
 
+/** The button a trial refused names its setup did not name is given: allow them and run it again. */
+export const namesButton = (t: { uuid: string; wants_names?: string[]; state: string }): string =>
+  t.wants_names?.length && t.state !== 'building' ? `<button class="btn small primary" data-allow-names="${esc(t.uuid)}" data-names="${esc(t.wants_names.join(', '))}">Allow ${t.wants_names.length === 1 ? 'this name' : 'these names'}</button>` : '';
+
 /** The button a held trial is given. */
 export const goOnButton = (t: { state: string; uuid: string }): string => (t.state === 'held' ? `<button class="btn small danger" data-go-on="${esc(t.uuid)}">Run it anyway</button>` : '');
 
 /** The two switches of the reading, for the Try page. */
 export function readingSettingsHtml(s: { ai: boolean; claude: boolean; hold: boolean; remembered: number }): string {
-  return `<div class="stack" style="gap:6px"><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-reader-ai ${s.ai ? 'checked' : ''} ${s.claude ? '' : 'disabled'}> <span>An AI reads the code before it runs, and works out another way when a repository does not start. Each reading spends your Claude usage; what has been read once is remembered and not read again. ${s.claude ? '' : '<span class="warn">Claude was not found on this Mac, so only the rules read.</span>'}</span></label><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-reader-hold ${s.hold ? 'checked' : ''}> <span>Hold back connections the reading did not expect. A running program is then refused any internet name its code was not seen to use. Off, such names are let through and shown on the repository's row.</span></label><div class="dim">${s.remembered.toLocaleString('en')} package${s.remembered === 1 ? '' : 's'} and repositor${s.remembered === 1 ? 'y' : 'ies'} read so far ${s.remembered === 1 ? 'is' : 'are'} remembered by their exact bytes.</div></div>`;
+  return `<div class="stack" style="gap:6px"><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-reader-ai ${s.ai ? 'checked' : ''} ${s.claude ? '' : 'disabled'}> <span>An AI reads the code before it runs, and works out another way when a repository does not start. Each reading spends your Claude usage; what has been read once is remembered and not read again. ${s.claude ? '' : '<span class="warn">Claude was not found on this Mac, so only the rules read.</span>'}</span></label><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-reader-hold ${s.hold ? 'checked' : ''}> <span>Build each repository's space for its setup. While it installs and while it runs, it reaches only the package sites its kind of project uses and the names its code was read to contact; any other name is held back and you are asked. Off, such names are let through and shown on the repository's row.</span></label><div class="dim">${s.remembered.toLocaleString('en')} package${s.remembered === 1 ? '' : 's'} and repositor${s.remembered === 1 ? 'y' : 'ies'} read so far ${s.remembered === 1 ? 'is' : 'are'} remembered by their exact bytes.</div></div>`;
 }

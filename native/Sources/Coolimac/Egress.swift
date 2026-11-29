@@ -18,6 +18,19 @@ enum Egress {
     private static var doors: [String: (listener: NWListener, port: Int)] = [:]
     private static var records: [String: [[String: Any]]] = [:]
     private static var running: Set<String> = []
+    // Each trial's space is built for its setup (src/setup.ts, asked through Guard.setup): its door lets through only
+    // the names its setup names, while it installs and while it runs. A name not among them is held back.
+    private static var allowed: [String: [String]] = [:]
+
+    /// Builds a trial's space: the names its door lets through from now on (`*.` for any name under one).
+    static func build(_ key: String, names: [String]) { lock.lock(); allowed[key] = names.map { $0.lowercased() }; lock.unlock() }
+    /// Whether a trial's door holds a name back: it has been built for a setup that does not name it.
+    static func holds(_ key: String, _ host: String) -> Bool {
+        lock.lock(); let names = allowed[key]; lock.unlock()
+        guard let names, !key.isEmpty else { return false }
+        let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return !names.contains { p in p.hasPrefix("*.") ? h == String(p.dropFirst(2)) || h.hasSuffix(String(p.dropFirst(1))) : h == p }
+    }
 
     /// A trial's own door: started on first asking, the same port afterwards. `key` is the trial's folder.
     static func start(for key: String) throws -> Int {
@@ -46,12 +59,12 @@ enum Egress {
     /// Every name a trial's door was asked for, oldest first: host, ok, reason, phase.
     static func asked(_ key: String) -> [[String: Any]] { lock.lock(); defer { lock.unlock() }; return records[key] ?? [] }
     /// Closes one trial's door and forgets its record.
-    static func close(_ key: String) { lock.lock(); let d = doors.removeValue(forKey: key); records[key] = nil; running.remove(key); lock.unlock(); d?.listener.cancel() }
+    static func close(_ key: String) { lock.lock(); let d = doors.removeValue(forKey: key); records[key] = nil; allowed[key] = nil; running.remove(key); lock.unlock(); d?.listener.cancel() }
     private static func note(_ key: String, _ host: String, _ reason: String?) {
         guard !key.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         var list = records[key] ?? []
-        list.append(["host": host.lowercased(), "ok": reason == nil, "reason": reason ?? NSNull(), "phase": running.contains(key) ? "run" : "install"])
+        list.append(["host": host.lowercased(), "ok": reason == nil, "reason": reason ?? NSNull(), "phase": running.contains(key) ? "run" : "install", "t": Date().timeIntervalSince1970])
         if list.count > 400 { list.removeFirst(list.count - 400) }
         records[key] = list
     }
@@ -87,7 +100,7 @@ enum Egress {
 
     static func stop() {
         listener?.cancel(); listener = nil; port = 0
-        lock.lock(); let all = doors; doors = [:]; records = [:]; running = []; lock.unlock()
+        lock.lock(); let all = doors; doors = [:]; records = [:]; allowed = [:]; running = []; lock.unlock()
         for d in all.values { d.listener.cancel() }
     }
 
@@ -207,6 +220,7 @@ enum Egress {
         guard parts.count == 3 else { client.cancel(); return }
         let rest = head[headEnd...]
         if parts[0].uppercased() == "CONNECT" {
+            if holds(key, nameOnly(parts[1])) { note(key, nameOnly(parts[1]), Self.held); refuse(client, Self.held); return }
             switch target(parts[1], defaultPort: 443) {
             case .failure(let e): note(key, nameOnly(parts[1]), e.localizedDescription); refuse(client, e.localizedDescription)
             case .success(let (address, port)):
@@ -228,6 +242,7 @@ enum Egress {
         }
         // A plain http:// request sent through the proxy.
         guard let url = URL(string: parts[1]), url.scheme == "http", let host = url.host else { client.cancel(); return }
+        if holds(key, host) { note(key, host, Self.held); refuse(client, Self.held); return }
         switch target(url.port.map { "\(host):\($0)" } ?? host, defaultPort: 80) {
         case .failure(let e): note(key, host, e.localizedDescription); refuse(client, e.localizedDescription)
         case .success(let (address, port)):
@@ -248,6 +263,9 @@ enum Egress {
             upstream.start(queue: queue)
         }
     }
+
+    /// The reason a name is held back, the same words as the web app's (src/egress.ts).
+    static let held = "held: its setup does not name this"
 
     private static func open(_ address: String, _ port: Int) -> NWConnection {
         NWConnection(host: NWEndpoint.Host(address), port: NWEndpoint.Port(rawValue: UInt16(port))!, using: .tcp)

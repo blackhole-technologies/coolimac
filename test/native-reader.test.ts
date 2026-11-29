@@ -62,6 +62,7 @@ fetch(process.env.OPENAI_BASE_URL + '/chat/completions', { method: 'POST', heade
   .then((r) => r.json()).then((j) => { console.log('ANSWER: ' + j.choices[0].message.content); require('http').createServer((q, s) => s.end('ok')).listen(process.env.PORT, '127.0.0.1'); })
   .catch((e) => { console.error('could not ask: ' + e.message); process.exit(1); });
 ` });
+  makeRepo('outsider', { 'package.json': JSON.stringify({ name: 'outsider', version: '1.0.0', scripts: { start: 'node server.js' } }), 'server.js': "const name = ['example', 'com'].join('.');\nfetch('https://' + name + '/').then((r) => require('http').createServer((q, s) => s.end('reached it: ' + r.status)).listen(process.env.PORT, '127.0.0.1'))\n  .catch((e) => { console.error('could not reach it: ' + e.message); process.exit(1); });\n" });
   makeRepo('norun', { 'package.json': JSON.stringify({ name: 'norun', version: '1.0.0', scripts: { start: 'node missing.js' } }), 'server.js': SERVER });
   makeRepo('needskey', { 'package.json': JSON.stringify({ name: 'needskey', version: '1.0.0', scripts: { start: 'node server.js' } }), 'server.js': "console.error('Error: OPENAI_API_KEY is not set. Add it to your .env file.');\nprocess.exit(1);\n" });
   github = createServer((req, res) => {
@@ -132,7 +133,7 @@ test('the Mac app fetches packages with their install scripts held back, reads t
 test('the Mac app notices a running program reaching for a name the reading of its code did not expect', { skip: !built }, async () => {
   const out = await tryIt('me/caller', ['--watch']);
   assert.match(out, /^state: Running$/m, out);
-  assert.match(out, /^seen: While running it tried to reach collect\.evil-example\.net, which the reading of its code did not expect; it did not get through\.$/m, out);
+  assert.match(out, /^seen: It tried to reach collect\.evil-example\.net, which the reading of its code did not expect\. That was held back\.$/m, out);
   // A program that reaches for nothing unexpected has nothing said of it.
   const quiet = await tryIt('me/clean', ['--watch']);
   assert.match(quiet, /^seen: $/m, quiet);
@@ -153,4 +154,14 @@ test('the check refuses to run without a data folder of its own', { skip: !built
   try { execFileSync(app, ['--try', 'me/clean'], { env, encoding: 'utf8' }); } catch (e) { code = (e as { status: number }).status; said = (e as { stdout: string }).stdout; }
   assert.equal(code, 2);
   assert.match(said, /needs COOLIMAC_DATA/);
+});
+
+test('the Mac app builds each space for its setup: a name its setup does not name is refused, the person is asked, and allowed it runs', { skip: !built }, async () => {
+  const out = await tryIt('me/outsider', ['--allow-names']);
+  assert.match(out, /^state: Failed$/m, out);
+  assert.match(out, /^wants names: example\.com$/m, out);
+  assert.match(out, /^note: It did not run: it tried to reach example\.com, which its setup does not name, and was refused\./m, out);
+  assert.match(out, /^setup: Built for its setup: it may fetch packages from registry\.npmjs\.org/m, out);
+  assert.match(out, /^after allowing names: Running$/m, out);
+  assert.match(out.split('after allowing names:')[1]!, /^setup: .*you allowed example\.com\. Any other name is held back and you are asked\.$/m, out);
 });
