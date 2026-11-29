@@ -5,6 +5,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -211,4 +212,15 @@ test('a name the setup does not name is reported, and held back while it install
   watch(key, ['localhost.example.org', '10.0.0.1'], true);
   assert.equal(await through(port, 'http://10.0.0.1/'), 403);
   assert.match(egressSeen(key).at(-1)!.reason!, /not a public address/);
+});
+
+test('the guard program the Mac app asks adds a package its build names as missing, even when only the app\'s own note still shows the error', () => {
+  const noise = Array.from({ length: 400 }, (_, i) => `    [${i}] ./node_modules/some/module-${i}.js 1.2 kB {0} [built]`).join('\n');
+  const plan = { stack: 'node', kind: 'server', why: 'w', install: 'npm install', start: 'npm run start', pageFolders: [], tools: ['node'], hint: null };
+  const ask = (log: string, ended: string): { id: string; change?: { install?: string } } => JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname, '..', 'src', 'guard-cli.ts')], { input: JSON.stringify({ do: 'repair', data: tmpdir(), repo: 'me/x', plan, log, ended, tried: [], project: tmpdir(), ai: false }), env: { ...process.env, NODE_NO_WARNINGS: '1' } }).toString());
+  const fromNote = ask(`[starting]\n${noise}\nwebpack: Failed to compile.\n`, "It started, but its own build of the page failed. ERROR in ./src/js/preloader.js Module build failed: Error: Cannot find module 'babel-core'");
+  assert.equal(fromNote.id, 'missing-package');
+  assert.equal(fromNote.change?.install, 'npm install && npm install --no-save --no-audit --no-fund babel-core');
+  const fromLog = ask("[starting]\nError: Cannot find module 'left-pad'\nRequire stack:\n", 'It stopped.');
+  assert.equal(fromLog.change?.install, 'npm install && npm install --no-save --no-audit --no-fund left-pad');
 });

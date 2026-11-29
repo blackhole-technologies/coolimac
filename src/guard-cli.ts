@@ -27,13 +27,16 @@ async function answer(req: Request): Promise<unknown> {
   // Where a program has connected (the Mac app's own record), judged against what its reading expected.
   if (req.do === 'seen') { const s = judge(req.asked ?? [], req.read ?? []); return { ...s, line: seenLine(s) }; }
   if (req.do === 'prefetch') return { prefetch: prefetch(req.plan, req.project) };
-  const cause = nameCause(req.log, /thirty minutes/.test(req.ended));
+  // What the app said of the failure is read with the log: a long build log can push its first error out of the last
+  // part that is sent, while the app's own note keeps it (the Mac app's note for a failed build quotes its errors).
+  const text = `${req.log}\n${req.ended ?? ''}`;
+  const cause = nameCause(text, /thirty minutes/.test(req.ended));
   const out = { cause: cause.plain, curable: cause.curable, id: cause.id };
   if (!cause.curable) return out;
   // A package its build names as missing is simply added, with the project's own package tool and no AI, as the web
   // app does (guard.ts, before propose()).
   const olderNode = olderNodePart(req.plan.install ?? '') || olderNodePart(req.plan.start ?? '');
-  const missing = cause.id === 'missing-package' && req.plan.stack === 'node' ? /Cannot find (?:module|package) '((?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*)'/.exec(req.log)?.[1] : undefined;
+  const missing = cause.id === 'missing-package' && req.plan.stack === 'node' ? /Cannot find (?:module|package) '((?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*)'/.exec(text)?.[1] : undefined;
   if (missing && req.plan.install && !req.plan.install.includes(` ${missing}`)) {
     return { ...out, change: { reason: `Its build could not find the package ${missing}, which its own package list leaves out; it is added.`, install: `${req.plan.install} && ${olderNode}npm install --no-save --no-audit --no-fund ${missing}`, tools: req.plan.tools } };
   }

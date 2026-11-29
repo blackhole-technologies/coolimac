@@ -165,3 +165,11 @@ test('a program may talk to a socket file in its own folders, and still not to t
   assert.match(log, /unix hi/, log);
   assert.match(log, /tcp EPERM/, log);
 });
+
+test('inside the seal, Homebrew is told not to report usage (HOMEBREW_NO_ANALYTICS)', async () => {
+  const dir = trial();
+  writeFileSync(join(dir, 'src', 'env.js'), "console.log('brew analytics: ' + (process.env.HOMEBREW_NO_ANALYTICS === '1' ? 'off' : 'on'));\n");
+  const run = await startProgram(dir, plan('node env.js'), 'run');
+  await ended(run);
+  assert.match(readFileSync(join(dir, 'output.log'), 'utf8'), /brew analytics: off/);
+});
